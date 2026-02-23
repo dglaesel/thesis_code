@@ -29,6 +29,12 @@ from src.phase2_core import (
 )
 from src.policy import DNNPolicy, LinearPolicy
 from src.repro_manifest import append_manifest_line, get_code_version_id, get_python_version, utc_now_iso
+from src.risk_metrics import (
+    compute_calmar_ratio,
+    compute_max_drawdown,
+    compute_sharpe_ratio,
+    compute_sortino_ratio,
+)
 
 
 def _parse_args() -> argparse.Namespace:
@@ -55,6 +61,8 @@ def _parse_args() -> argparse.Namespace:
                     help="Run identifier matching the precompute step (e.g. 20260217_190000).")
     p.add_argument("--eta", type=float, default=None, help="Override market impact parameter.")
     p.add_argument("--c", type=float, default=None, dest="prop_cost", help="Override proportional transaction cost.")
+    p.add_argument("--hjb-benchmark", action="store_true",
+                    help="Include HJB Riccati benchmark (requires H=0.5, L1, eta>0).")
     p.add_argument("--force", action="store_true", help="Overwrite existing run directory contents.")
     return p.parse_args()
 
@@ -225,6 +233,71 @@ def _eval_policy_on_arrays(
     }
 
 
+def _eval_policy_pathwise(
+    *,
+    policy: torch.nn.Module,
+    feats_mm: np.ndarray,
+    z_mm: np.ndarray,
+    indices: np.ndarray,
+    dim_n: int,
+    eval_batch_size: int,
+    params,
+    device: torch.device,
+) -> dict[str, np.ndarray]:
+    """Evaluate policy on indices with save_paths=True, return numpy arrays."""
+    K_plus_1 = params.K + 1
+    total = len(indices)
+    W_path_all = np.empty((total, K_plus_1), dtype=np.float64)
+    Q_path_all = np.empty((total, K_plus_1), dtype=np.float64)
+    W_T_all = np.empty(total, dtype=np.float64)
+    turnover_all = np.empty(total, dtype=np.float64)
+
+    policy.eval()
+    cursor = 0
+    with torch.no_grad():
+        for start in range(0, total, eval_batch_size):
+            sl = indices[start : start + eval_batch_size]
+            feat = torch.tensor(np.ascontiguousarray(feats_mm[sl, :, :dim_n]),
+                                dtype=torch.float64, device=device)
+            z_t = torch.tensor(np.ascontiguousarray(z_mm[sl, :]),
+                               dtype=torch.float64, device=device)
+            _, aux = rollout_objective(Z=z_t, features=feat, policy=policy,
+                                       params=params, save_paths=True)
+            b = len(sl)
+            W_path_all[cursor:cursor + b] = aux["W_path"].cpu().numpy()
+            Q_path_all[cursor:cursor + b] = aux["Q_path"].cpu().numpy()
+            W_T_all[cursor:cursor + b] = aux["W_T"].cpu().numpy()
+            turnover_all[cursor:cursor + b] = aux["turnover"].cpu().numpy()
+            cursor += b
+
+    return {
+        "W_T": W_T_all,
+        "W_path": W_path_all,
+        "Q_path": Q_path_all,
+        "turnover": turnover_all,
+    }
+
+
+def _compute_risk_block(W_T: np.ndarray, W_path: np.ndarray, T: float) -> dict:
+    """Compute all risk metrics from terminal wealth and wealth paths."""
+    sharpe = compute_sharpe_ratio(W_T, T=T)
+    mdd = compute_max_drawdown(W_path)
+    sortino = float(compute_sortino_ratio(W_T, T=T))
+    calmar = float(compute_calmar_ratio(sharpe["mean_wt"], mdd["mean_mdd"], T=T))
+    return {
+        "sharpe": sharpe["sharpe"],
+        "mean_wt": sharpe["mean_wt"],
+        "std_wt": sharpe["std_wt"],
+        "sortino": sortino,
+        "calmar": calmar,
+        "mean_mdd": mdd["mean_mdd"],
+        "median_mdd": mdd["median_mdd"],
+        "q95_mdd": mdd["q95_mdd"],
+        "max_mdd": mdd["max_mdd"],
+        "std_mdd": mdd["std_mdd"],
+    }
+
+
 def _baseline_no_trade(Z: np.ndarray, params) -> dict[str, float]:
     def rule(_k: int, _z: np.ndarray, q: np.ndarray) -> np.ndarray:
         return np.zeros_like(q)
@@ -298,16 +371,23 @@ def _zscore_rollout(
     entry: float,
     exit_: float,
     q_target: float,
+    save_paths: bool = False,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     if z_std <= 0:
         raise ValueError("z_std must be positive for z-score baseline.")
     M = Z.shape[0]
+    K_plus_1 = params.K + 1
     dt = params.T / params.K
     Q = np.full(M, params.Q0, dtype=np.float64)
     W = np.zeros(M, dtype=np.float64)
     running_q2 = np.zeros(M, dtype=np.float64)
     turnover = np.zeros(M, dtype=np.float64)
     target = np.zeros(M, dtype=np.float64)
+
+    if save_paths:
+        W_path = np.zeros((M, K_plus_1), dtype=np.float64)
+        Q_path = np.zeros((M, K_plus_1), dtype=np.float64)
+        Q_path[:, 0] = params.Q0
 
     for k in range(params.K):
         z_k = Z[:, k]
@@ -325,8 +405,15 @@ def _zscore_rollout(
         W += Q * dZ - params.eta * v * v * dt - params.c * np.abs(v) * dt
         Q += v * dt
 
+        if save_paths:
+            W_path[:, k + 1] = W
+            Q_path[:, k + 1] = Q
+
     J = W - params.alpha * (Q * Q) - params.phi * running_q2
     aux = {"W_T": W, "Q_T": Q, "turnover": turnover}
+    if save_paths:
+        aux["W_path"] = W_path
+        aux["Q_path"] = Q_path
     return J, aux
 
 
@@ -782,8 +869,13 @@ def main() -> None:
         ),
     }
 
-    # HJB Riccati baseline — only valid for H=0.5 with constant coefficients (L1) and eta>0
-    if abs(H - 0.5) < 1e-9 and level == "L1" and params.eta > 1e-12:
+    # HJB Riccati baseline — requires explicit --hjb-benchmark flag, H=0.5, L1, eta>0
+    if args.hjb_benchmark:
+        if abs(H - 0.5) > 1e-9 or level != "L1":
+            print("[phase2_train] WARNING: --hjb-benchmark ignored (requires H=0.5, L1)")
+        elif params.eta < 1e-12:
+            print("[phase2_train] WARNING: --hjb-benchmark ignored (requires eta>0, use --eta 0.001)")
+    if args.hjb_benchmark and abs(H - 0.5) < 1e-9 and level == "L1" and params.eta > 1e-12:
         try:
             from src.hjb_pairs import solve_hjb_riccati, optimal_control
             sol = solve_hjb_riccati(
@@ -818,6 +910,54 @@ def main() -> None:
     model_path = os.path.join(run_dir, "policy.pt")
     torch.save(policy.state_dict(), model_path)
 
+    # --- Pathwise evaluation on test set (policy, OU-linear, Z-score) ---
+    print("[phase2_train] pathwise evaluation on test set...")
+    if data["mode"] == "index":
+        pw_policy = _eval_policy_pathwise(
+            policy=policy, feats_mm=data["pool_feats"], z_mm=data["pool_z"],
+            indices=data["test_idx"], dim_n=dim_n, eval_batch_size=eval_batch_size,
+            params=params, device=device)
+    else:
+        pw_policy = _eval_policy_pathwise(
+            policy=policy, feats_mm=data["test_feats"], z_mm=data["test_z"],
+            indices=np.arange(int(data["test_feats"].shape[0])),
+            dim_n=dim_n, eval_batch_size=eval_batch_size,
+            params=params, device=device)
+
+    # OU-linear pathwise: re-run best rule with save_paths=True
+    cz_best = baseline["OU_linear"]["cz"]
+    cq_best = baseline["OU_linear"]["cq"]
+
+    def _ou_best_rule(_k, z_k, q):
+        return -cz_best * (z_k - params.mu) - cq_best * q
+
+    _, pw_ou_aux = rollout_baseline_rule(
+        Z=z_test, params=params, control_rule=_ou_best_rule, save_paths=True)
+
+    # Z-score pathwise: re-run best config with save_paths=True
+    _, pw_zs_aux = _zscore_rollout(
+        z_test, params,
+        z_mean=baseline["ZScore"]["z_mean"], z_std=baseline["ZScore"]["z_std"],
+        entry=baseline["ZScore"]["entry"], exit_=baseline["ZScore"]["exit"],
+        q_target=q_target, save_paths=True)
+
+    # Compute risk metrics for the 3 strategies
+    risk_metrics = {
+        "policy": _compute_risk_block(pw_policy["W_T"], pw_policy["W_path"], params.T),
+        "OU_linear": _compute_risk_block(pw_ou_aux["W_T"], pw_ou_aux["W_path"], params.T),
+        "ZScore": _compute_risk_block(pw_zs_aux["W_T"], pw_zs_aux["W_path"], params.T),
+    }
+
+    # Save W_path .npy files for fan-chart plotting
+    pathwise_dir = os.path.join(run_dir, "pathwise")
+    Path(pathwise_dir).mkdir(exist_ok=True)
+    np.save(os.path.join(pathwise_dir, "policy_W_path.npy"), pw_policy["W_path"])
+    np.save(os.path.join(pathwise_dir, "ou_linear_W_path.npy"), pw_ou_aux["W_path"])
+    np.save(os.path.join(pathwise_dir, "zscore_W_path.npy"), pw_zs_aux["W_path"])
+
+    print(f"[phase2_train] risk metrics — policy sharpe={risk_metrics['policy']['sharpe']:.4f} "
+          f"mdd={risk_metrics['policy']['mean_mdd']:.4f}")
+
     elapsed = time.time() - t_start
     summary = {
         "level": level,
@@ -841,11 +981,20 @@ def main() -> None:
         "val_metrics": val_metrics_final,
         "test_metrics": test_metrics,
         "baselines": baseline,
+        "risk_metrics": risk_metrics,
         "elapsed_seconds": elapsed,
     }
     summary_path = os.path.join(run_dir, "summary.json")
     with open(summary_path, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
+
+    # Generate wealth fan chart
+    import importlib.util
+    _fan_spec = importlib.util.spec_from_file_location(
+        "plot_wealth_fan", os.path.join(_project_root, "scripts", "plot_wealth_fan.py"))
+    _fan_mod = importlib.util.module_from_spec(_fan_spec)
+    _fan_spec.loader.exec_module(_fan_mod)
+    _fan_mod.plot_fan(run_dir, os.path.join(run_dir, "wealth_fan.png"), dpi=120)
 
     manifest_path = str(p2["manifest_path"])
     append_manifest_line(

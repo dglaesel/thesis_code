@@ -339,6 +339,7 @@ def rollout_objective(
     features: torch.Tensor,
     policy: torch.nn.Module,
     params: Phase2Params,
+    save_paths: bool = False,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """Roll out dynamics and return per-path J = W_T - alpha*Q_T^2 - phi*int(Q^2)."""
     M, K_plus_1 = Z.shape
@@ -348,6 +349,11 @@ def rollout_objective(
     W = torch.zeros(M, dtype=torch.float64, device=Z.device)
     running_q2 = torch.zeros(M, dtype=torch.float64, device=Z.device)
     turnover = torch.zeros(M, dtype=torch.float64, device=Z.device)
+
+    if save_paths:
+        W_path = torch.zeros((M, K_plus_1), dtype=torch.float64, device=Z.device)
+        Q_path = torch.zeros((M, K_plus_1), dtype=torch.float64, device=Z.device)
+        Q_path[:, 0] = params.Q0
 
     for k in range(params.K):
         feat_k = features[:, k, :]
@@ -360,10 +366,17 @@ def rollout_objective(
         W = W + Q * dZ_k - params.eta * v_k * v_k * dt - params.c * torch.abs(v_k) * dt
         Q = Q + v_k * dt
 
+        if save_paths:
+            W_path[:, k + 1] = W
+            Q_path[:, k + 1] = Q
+
     J_path = W - params.alpha * (Q * Q) - params.phi * running_q2
     if not torch.isfinite(J_path).all():
         raise FloatingPointError("Non-finite objective values detected during rollout.")
     aux = {"W_T": W, "Q_T": Q, "turnover": turnover}
+    if save_paths:
+        aux["W_path"] = W_path
+        aux["Q_path"] = Q_path
     return J_path, aux
 
 
@@ -372,6 +385,7 @@ def rollout_baseline_rule(
     Z: np.ndarray,
     params: Phase2Params,
     control_rule: Callable[[int, np.ndarray, np.ndarray], np.ndarray],
+    save_paths: bool = False,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     """Roll out baseline policy with rule v_k = f(k, Z_k, Q_k), vectorized over paths."""
     if Z.ndim != 2 or Z.shape[1] != params.K + 1:
@@ -384,6 +398,11 @@ def rollout_baseline_rule(
     running_q2 = np.zeros(M, dtype=np.float64)
     turnover = np.zeros(M, dtype=np.float64)
 
+    if save_paths:
+        W_path = np.zeros((M, params.K + 1), dtype=np.float64)
+        Q_path = np.zeros((M, params.K + 1), dtype=np.float64)
+        Q_path[:, 0] = params.Q0
+
     for k in range(params.K):
         v_k = control_rule(k, Z[:, k], Q)
         v_k = np.clip(v_k, -params.v_bar, params.v_bar)
@@ -393,8 +412,15 @@ def rollout_baseline_rule(
         W += Q * dZ_k - params.eta * v_k * v_k * dt - params.c * np.abs(v_k) * dt
         Q += v_k * dt
 
+        if save_paths:
+            W_path[:, k + 1] = W
+            Q_path[:, k + 1] = Q
+
     J = W - params.alpha * (Q * Q) - params.phi * running_q2
     aux = {"W_T": W, "Q_T": Q, "turnover": turnover}
+    if save_paths:
+        aux["W_path"] = W_path
+        aux["Q_path"] = Q_path
     return J, aux
 
 
