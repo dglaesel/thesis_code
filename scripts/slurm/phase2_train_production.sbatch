@@ -5,7 +5,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=22
 #SBATCH --mem=128G
-#SBATCH --time=24:00:00
+#SBATCH --time=08:00:00
 #SBATCH --output=results/slurm/train_%j.out
 #SBATCH --error=results/slurm/train_%j.err
 
