@@ -56,7 +56,7 @@ echo "  L3 training job: ${L3_JOB}"
 echo "[5/5] Submitting Riccati comparison..."
 RICCATI_JOB=$(sbatch --parsable \
   --dependency=afterok:${PRECOMPUTE_JOB} \
-  --export=ALL,RUN_ID=${RUN_ID},SPLIT_MODE=${SPLIT_MODE} \
+  --export=ALL,RUN_ID=${RUN_ID},FEATURES_RUN_ID=${RUN_ID},RICCATI_RUN_ID=${RUN_ID}_riccati,SPLIT_MODE=${SPLIT_MODE} \
   scripts/slurm/phase2_riccati_comparison.sbatch)
 echo "  Riccati comparison job: ${RICCATI_JOB}"
 

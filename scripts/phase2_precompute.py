@@ -157,8 +157,8 @@ def _compute_dataset(
             f"sigma(z) bound check failed: [{sig_min:.6f},{sig_max:.6f}] outside [{lo:.6f},{hi:.6f}]"
         )
 
-    # Features from (t, B^H_t), not (t, Z_t) — see Ch6 Remark ch6-driving-vs-state
-    paths_aug = build_time_augmented_path(B_H, params.T, params.K)
+    # Features from (t, Z_t) — see Ch6 Definition def:ch6-policy-signal
+    paths_aug = build_time_augmented_path(Z, params.T, params.K)
     logsigs = compute_logsig_pool(paths_aug, m_max=m_max, method=iis_method)
     logsigs_np = logsigs.numpy().astype(feature_dtype, copy=False)
     z_np = Z.numpy().astype(np.float32, copy=False)

@@ -85,7 +85,7 @@ def build_phase2_params(config: dict, level: str, H: float) -> Phase2Params:
         L2: fixed steepness (beta_ref, gamma_ref from config)
         L3: variance-matched steepness (beta(H), gamma(H) via phi(H))
     """
-    from src.variance_matching import beta_matched, beta_ref_from_k, gamma_matched, gamma_ref_from_k
+    from src.variance_matching import beta_matched, beta_ref_from_k, gamma_matched, gamma_ref_from_k, v_bar_from_H
 
     p2 = config["phase2"]
     sp = p2["spread_params"]
@@ -138,7 +138,11 @@ def build_phase2_params(config: dict, level: str, H: float) -> Phase2Params:
         phi=float(config["phi"]),
         eta=float(config["eta"]),
         c=float(config.get("c", 0.0)),
-        v_bar=float(config["v_bar"]),
+        v_bar=v_bar_from_H(
+            H, kappa0=kappa0, sigma_min=sigma_min,
+            eta=float(config.get("v_bar_eta", 0.001)),
+            phi=float(config["phi"]),
+        ),
         Q0=float(config["Q_0"]),
     )
 

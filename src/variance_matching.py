@@ -56,6 +56,54 @@ def gamma_ref_from_k(k_kappa: float, sigma_min: float, kappa0: float) -> float:
     return math.log(2.0) / (k_kappa ** 2 * s2_half)
 
 
+def v_bar_from_H(
+    H: float,
+    kappa0: float = 5.0,
+    sigma_min: float = 0.2,
+    eta: float = 0.001,
+    phi: float = 0.02,
+    quantile_z: float = 2.576,
+) -> float:
+    """Riccati-calibrated clipping bound for Hurst parameter H.
+
+    Computes v_bar from the 99th percentile of the stationary distribution
+    of the unconstrained Riccati-optimal trading rate at H=0.5, scaled by
+    the H-dependent fOU stationary-variance ratio.
+
+    The formula:
+        v_bar(H) = quantile_z * sigma_{v*}(0.5) * max(1, sqrt(Gamma(2H+1) * kappa0^{1-2H}))
+
+    The floor at 1 ensures v_bar never drops below the Markovian baseline
+    for H > 0.5.
+    """
+    # Steady-state Riccati coefficients at H=0.5
+    b_ss = -math.sqrt(eta * phi)
+    c_U_ss = kappa0 / (b_ss / eta - kappa0)
+
+    # Feedback gains: v* = (c_U z + 2b q) / (2 eta)
+    z_coeff = c_U_ss / (2.0 * eta)
+    q_coeff = b_ss / eta
+
+    # Stationary (Z, Q) covariance under optimal feedback (Lyapunov equation)
+    var_z = sigma_min ** 2 / (2.0 * kappa0)
+    cov_zq = z_coeff * var_z / (kappa0 - q_coeff)
+    var_q = z_coeff * cov_zq / (-q_coeff)
+
+    # Variance of v*
+    var_v = (
+        z_coeff ** 2 * var_z
+        + q_coeff ** 2 * var_q
+        + 2.0 * z_coeff * q_coeff * cov_zq
+    )
+    sigma_v = math.sqrt(var_v)
+
+    # H-dependent scaling with floor
+    scaling = math.sqrt(math.gamma(2.0 * H + 1.0) * kappa0 ** (1.0 - 2.0 * H))
+    scaling = max(1.0, scaling)
+
+    return quantile_z * sigma_v * scaling
+
+
 def activation_halfwidth_sigma(beta: float) -> float:
     """Distance from mu where tanh(beta * d^2) = 0.5.
 

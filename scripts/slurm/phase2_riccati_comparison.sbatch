@@ -33,6 +33,7 @@ RUN_ID=${RUN_ID:?ERROR: set RUN_ID before submitting}
 FEATURES_RUN_ID=${FEATURES_RUN_ID:-${RUN_ID}}
 RICCATI_RUN_SUFFIX=${RICCATI_RUN_SUFFIX:-_riccati}
 RICCATI_RUN_ID=${RICCATI_RUN_ID:-${RUN_ID}${RICCATI_RUN_SUFFIX}}
+ALLOW_SHARED_RUN_NAMESPACE=${ALLOW_SHARED_RUN_NAMESPACE:-0}
 SPLIT_MODE=${SPLIT_MODE:-index}
 MAX_PARALLEL=${MAX_PARALLEL:-10}
 
@@ -54,6 +55,17 @@ SEED_LIST=${SEED_LIST//,/ }
 ARCH_LIST=${ARCH_LIST//,/ }
 
 mkdir -p results/slurm
+
+echo "[riccati] features_run_id=${FEATURES_RUN_ID}"
+echo "[riccati] output_run_id=${RICCATI_RUN_ID}"
+
+if [[ "${RICCATI_RUN_ID}" == "${FEATURES_RUN_ID}" && "${ALLOW_SHARED_RUN_NAMESPACE}" != "1" ]]; then
+  echo "FATAL: output run namespace equals features namespace (${RICCATI_RUN_ID})."
+  echo "       This can overwrite/merge with production runs."
+  echo "       Set RICCATI_RUN_ID explicitly (recommended: <features_run_id>_riccati)"
+  echo "       or set ALLOW_SHARED_RUN_NAMESPACE=1 to bypass."
+  exit 1
+fi
 
 read -r -a H_VALUES <<< "${H_LIST}"
 read -r -a N_VALUES <<< "${N_LIST}"

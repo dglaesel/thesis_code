@@ -499,11 +499,14 @@ def main() -> None:
     overrides = {}
     if args.eta is not None:
         overrides["eta"] = args.eta
+        # Riccati comparison: remove clipping (unconstrained benchmark)
+        overrides["v_bar"] = float("inf")
     if args.prop_cost is not None:
         overrides["c"] = args.prop_cost
     if overrides:
         params = dataclasses.replace(params, **overrides)
         print(f"[phase2_train] parameter overrides: {overrides}")
+    print(f"[phase2_train] v_bar={params.v_bar:.2f} (H={H})")
     device = _resolve_device(args.device)
 
     run_id = args.run_id
@@ -787,7 +790,7 @@ def main() -> None:
                 T=params.T, K=params.K, kappa0=params.kappa0, mu=params.mu,
                 sigma_min=params.sigma_min, alpha=params.alpha, phi=params.phi, eta=params.eta,
             )
-            # Evaluate HJB policy on test paths
+            # Evaluate HJB policy on test paths (unconstrained — v_bar=inf for Riccati regime)
             dt = params.T / params.K
             M_test = z_test.shape[0]
             Q_hjb = np.full(M_test, params.Q0, dtype=np.float64)
@@ -796,7 +799,6 @@ def main() -> None:
             turn_hjb = np.zeros(M_test, dtype=np.float64)
             for k in range(params.K):
                 v_k = optimal_control(k, z_test[:, k], Q_hjb, coeffs=sol["coeffs"], eta=params.eta)
-                v_k = np.clip(v_k, -params.v_bar, params.v_bar)
                 dZ_k = z_test[:, k + 1] - z_test[:, k]
                 rq2_hjb += Q_hjb * Q_hjb * dt
                 turn_hjb += np.abs(v_k) * dt
