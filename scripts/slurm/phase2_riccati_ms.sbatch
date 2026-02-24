@@ -64,7 +64,8 @@ for SEED in "${SEED_LIST[@]}"; do
       --integrator "${INTEGRATOR}" \
       --split-mode "${SPLIT_MODE}" \
       --run-id "${RICCATI_RUN_ID}" \
-      --windows "${WINDOWS}"
+      --windows "${WINDOWS}" \
+      --force
   ) &
 
   RUNNING=$(( RUNNING + 1 ))

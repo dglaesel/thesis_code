@@ -60,7 +60,8 @@ for LEVEL in "${LEVEL_LIST[@]}"; do
           --integrator "${INTEGRATOR}" \
           --split-mode "${SPLIT_MODE}" \
           --run-id "${RUN_ID}" \
-          --windows "${WINDOWS}"
+          --windows "${WINDOWS}" \
+          --force
       ) &
 
       RUNNING=$(( RUNNING + 1 ))

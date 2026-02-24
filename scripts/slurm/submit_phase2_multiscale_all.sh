@@ -33,31 +33,34 @@ echo ""
 # --- Step 1: Precompute ms (75 tasks: 3 levels x 5 H x 5 seeds) ---
 echo "[1/6] Submitting multi-scale precompute..."
 PRECOMPUTE_JOB=$(sbatch --parsable \
-  --export=ALL,RUN_ID=${RUN_ID},SPLIT_MODE=${SPLIT_MODE},WINDOWS=${WINDOWS} \
+  --export=ALL \
   scripts/slurm/phase2_precompute_ms.sbatch)
 echo "  Precompute ms job: ${PRECOMPUTE_JOB}"
 
 # --- Step 2: Training L1 ms (200 tasks, depends on precompute) ---
 echo "[2/6] Submitting multi-scale training L1..."
+export LEVEL=L1
 L1_JOB=$(sbatch --parsable \
   --dependency=afterok:${PRECOMPUTE_JOB} \
-  --export=ALL,RUN_ID=${RUN_ID},LEVEL=L1,SPLIT_MODE=${SPLIT_MODE},WINDOWS=${WINDOWS},HIDDEN=${HIDDEN},FEATURE_RUN_ID=${FEATURE_RUN_ID} \
+  --export=ALL \
   scripts/slurm/phase2_train_ms.sbatch)
 echo "  L1 training ms job: ${L1_JOB}"
 
 # --- Step 3: Training L2 ms (200 tasks, depends on precompute) ---
 echo "[3/6] Submitting multi-scale training L2..."
+export LEVEL=L2
 L2_JOB=$(sbatch --parsable \
   --dependency=afterok:${PRECOMPUTE_JOB} \
-  --export=ALL,RUN_ID=${RUN_ID},LEVEL=L2,SPLIT_MODE=${SPLIT_MODE},WINDOWS=${WINDOWS},HIDDEN=${HIDDEN},FEATURE_RUN_ID=${FEATURE_RUN_ID} \
+  --export=ALL \
   scripts/slurm/phase2_train_ms.sbatch)
 echo "  L2 training ms job: ${L2_JOB}"
 
 # --- Step 4: Training L3 ms (200 tasks, depends on precompute) ---
 echo "[4/6] Submitting multi-scale training L3..."
+export LEVEL=L3
 L3_JOB=$(sbatch --parsable \
   --dependency=afterok:${PRECOMPUTE_JOB} \
-  --export=ALL,RUN_ID=${RUN_ID},LEVEL=L3,SPLIT_MODE=${SPLIT_MODE},WINDOWS=${WINDOWS},HIDDEN=${HIDDEN},FEATURE_RUN_ID=${FEATURE_RUN_ID} \
+  --export=ALL \
   scripts/slurm/phase2_train_ms.sbatch)
 echo "  L3 training ms job: ${L3_JOB}"
 
@@ -65,7 +68,7 @@ echo "  L3 training ms job: ${L3_JOB}"
 # H=0.5, L1, eta=0.1, c=0, --hjb-benchmark, 5000 epochs. Uses separate run_id.
 echo "[5/6] Submitting multi-scale Riccati HJB benchmark..."
 RICCATI_JOB=$(sbatch --parsable \
-  --export=ALL,RUN_ID=${RUN_ID},SPLIT_MODE=${SPLIT_MODE},WINDOWS=${WINDOWS},HIDDEN=${HIDDEN} \
+  --export=ALL \
   scripts/slurm/phase2_riccati_ms.sbatch)
 echo "  Riccati ms benchmark job: ${RICCATI_JOB}"
 
@@ -73,7 +76,7 @@ echo "  Riccati ms benchmark job: ${RICCATI_JOB}"
 # low_kappa (kappa0=2.5) and high_sigma (sigma_min=0.40), L1 only.
 echo "[6/6] Submitting multi-scale robustness checks..."
 ROBUST_JOB=$(sbatch --parsable \
-  --export=ALL,RUN_ID=${RUN_ID},FEATURE_RUN_ID=${FEATURE_RUN_ID},SPLIT_MODE=${SPLIT_MODE},WINDOWS=${WINDOWS},HIDDEN=${HIDDEN} \
+  --export=ALL \
   scripts/slurm/phase2_robustness_ms.sbatch)
 echo "  Robustness ms job: ${ROBUST_JOB}"
 
