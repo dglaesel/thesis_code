@@ -68,6 +68,7 @@ for H in "${H_LIST[@]}"; do
             --integrator "${INTEGRATOR}" \
             --split-mode "${SPLIT_MODE}" \
             --run-id "${RUN_ID}" \
+            --hidden 64 \
             --device "cpu" \
             --force
         ) &

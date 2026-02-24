@@ -1,7 +1,7 @@
 #!/bin/bash
 # Submit side experiments in parallel (independent jobs):
 #   1) Phase 2 robustness check
-#   2) HJB/Riccati comparison (H=0.5, L1, eta=0.001, c=0)
+#   2) HJB/Riccati comparison (H=0.5, L1, eta=0.1, c=0)
 # Optional:
 #   3) Riccati-objective runs on robustness settings (low_kappa/high_sigma)
 #
@@ -25,7 +25,7 @@
 #   RICCATI_SEED_LIST      seed grid for primary riccati (default: "0 1 2 3 4")
 #   RICCATI_N_LIST         N grid for primary riccati (default: "1 2 3 4")
 #   RICCATI_ARCH_LIST      architectures for primary riccati (default: "alin adnn")
-#   RICCATI_ETA            eta override for primary riccati (default: 0.001)
+#   RICCATI_ETA            eta override for primary riccati (default: 0.1)
 #   RICCATI_C              c override for primary riccati (default: 0.0)
 #   RUN_ROBUST_RICCATI     set 1 to also submit robustness riccati jobs (default: 0)
 #   ROBUST_RICCATI_DEPENDENCY set 1 to start robust-riccati after robustness job (default: 1)
@@ -37,7 +37,7 @@
 #   ROBUST_RICCATI_SEED_LIST seeds for robust-riccati (default: "0 1 2")
 #   ROBUST_RICCATI_N_LIST  N grid for robust-riccati (default: "1 2 3 4")
 #   ROBUST_RICCATI_ARCH_LIST arch grid for robust-riccati (default: "alin adnn")
-#   ROBUST_RICCATI_ETA     eta override for robust-riccati (default: 0.001)
+#   ROBUST_RICCATI_ETA     eta override for robust-riccati (default: 0.1)
 #   ROBUST_RICCATI_C       c override for robust-riccati (default: 0.0)
 #   ROBUST_RICCATI_RUN_SUFFIX output suffix for robust-riccati namespace (default: _riccati)
 #
@@ -64,7 +64,7 @@ RICCATI_H_LIST=${RICCATI_H_LIST:-0.5}
 RICCATI_SEED_LIST=${RICCATI_SEED_LIST:-"0 1 2 3 4"}
 RICCATI_N_LIST=${RICCATI_N_LIST:-"1 2 3 4"}
 RICCATI_ARCH_LIST=${RICCATI_ARCH_LIST:-"alin adnn"}
-RICCATI_ETA=${RICCATI_ETA:-0.001}
+RICCATI_ETA=${RICCATI_ETA:-0.1}
 RICCATI_C=${RICCATI_C:-0.0}
 
 RUN_ROBUST_RICCATI=${RUN_ROBUST_RICCATI:-0}
@@ -77,7 +77,7 @@ ROBUST_RICCATI_H_LIST=${ROBUST_RICCATI_H_LIST:-"0.25 0.5"}
 ROBUST_RICCATI_SEED_LIST=${ROBUST_RICCATI_SEED_LIST:-"0 1 2"}
 ROBUST_RICCATI_N_LIST=${ROBUST_RICCATI_N_LIST:-"1 2 3 4"}
 ROBUST_RICCATI_ARCH_LIST=${ROBUST_RICCATI_ARCH_LIST:-"alin adnn"}
-ROBUST_RICCATI_ETA=${ROBUST_RICCATI_ETA:-0.001}
+ROBUST_RICCATI_ETA=${ROBUST_RICCATI_ETA:-0.1}
 ROBUST_RICCATI_C=${ROBUST_RICCATI_C:-0.0}
 ROBUST_RICCATI_RUN_SUFFIX=${ROBUST_RICCATI_RUN_SUFFIX:-_riccati}
 

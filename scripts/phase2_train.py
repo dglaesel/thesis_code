@@ -63,6 +63,12 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--c", type=float, default=None, dest="prop_cost", help="Override proportional transaction cost.")
     p.add_argument("--hjb-benchmark", action="store_true",
                     help="Include HJB Riccati benchmark (requires H=0.5, L1, eta>0).")
+    p.add_argument("--windows", type=str, default=None,
+                    help="Comma-separated window sizes to load (e.g. '5,20,50')")
+    p.add_argument("--hidden", type=int, default=None,
+                    help="Override DNN hidden layer width (default 32)")
+    p.add_argument("--feature-run-id", type=str, default=None,
+                    help="Run ID for precomputed features (defaults to --run-id)")
     p.add_argument("--force", action="store_true", help="Overwrite existing run directory contents.")
     return p.parse_args()
 
@@ -127,11 +133,11 @@ def _validate_z_shape(Z: np.ndarray, *, K: int) -> None:
         raise ValueError(f"Spread path time dimension mismatch: expected {K + 1}, got {Z.shape[1]}")
 
 
-def _build_policy(arch: str, dim_in: int) -> torch.nn.Module:
+def _build_policy(arch: str, dim_in: int, hidden: int = 32) -> torch.nn.Module:
     if arch == "alin":
         return LinearPolicy(dim_in).to(dtype=torch.float64)
     if arch == "adnn":
-        return DNNPolicy(dim_in, hidden=32).to(dtype=torch.float64)
+        return DNNPolicy(dim_in, hidden=hidden).to(dtype=torch.float64)
     raise ValueError(f"Unknown arch '{arch}'")
 
 
@@ -144,6 +150,47 @@ def _canonical_arch(arch: str) -> str:
     raise ValueError(f"Unknown arch '{arch}'")
 
 
+def _extract_multiscale_features(
+    prefix_feats: np.ndarray,
+    window_feats_list: list[np.ndarray],
+    batch_idx,
+    dim_n: int,
+    norm_stats: list | None,
+    dtype=torch.float64,
+    device=None,
+) -> torch.Tensor:
+    """Extract and optionally normalize multi-scale log-signature features.
+
+    Concatenates prefix and windowed features along the feature dimension,
+    applying per-group standardization when norm_stats is provided.
+
+    When window_feats_list is empty, this is equivalent to the original
+    single-group feature extraction (no-op passthrough).
+
+    Args:
+        prefix_feats: Prefix logsig pool, shape (M, K+1, logsig_dim).
+        window_feats_list: List of windowed logsig pools, each (M, K+1, logsig_dim).
+        batch_idx: Index array or slice for batch selection.
+        dim_n: Number of logsig components to use (level-N truncation).
+        norm_stats: List of (mean, std) tuples aligned with [prefix, w1, w2, ...],
+                    or None for no normalization.
+        dtype: Output tensor dtype.
+        device: Output tensor device.
+
+    Returns:
+        Tensor of shape (batch, K+1, dim_n * n_groups).
+    """
+    parts = []
+    all_pools = [prefix_feats] + list(window_feats_list)
+    for i, pool in enumerate(all_pools):
+        raw = np.ascontiguousarray(pool[batch_idx, :, :dim_n])
+        if norm_stats is not None:
+            mean, std = norm_stats[i]
+            raw = (raw - mean[:dim_n]) / (std[:dim_n] + 1e-8)
+        parts.append(raw)
+    return torch.tensor(np.concatenate(parts, axis=2), dtype=dtype, device=device)
+
+
 def _eval_policy_on_indices(
     *,
     policy: torch.nn.Module,
@@ -154,19 +201,24 @@ def _eval_policy_on_indices(
     eval_batch_size: int,
     params,
     device: torch.device,
+    window_feats_list: list[np.ndarray] | None = None,
+    norm_stats: list | None = None,
 ) -> dict[str, float]:
     total = 0
     sum_j = 0.0
     sum_w = 0.0
     sum_q2 = 0.0
     sum_turn = 0.0
+    wfl = window_feats_list or []
 
     policy.eval()
     with torch.no_grad():
         for start in range(0, len(indices), eval_batch_size):
             sl = indices[start : start + eval_batch_size]
-            feat = torch.tensor(np.ascontiguousarray(feats_mm[sl, :, :dim_n]),
-                                dtype=torch.float64, device=device)
+            feat = _extract_multiscale_features(
+                feats_mm, wfl, sl, dim_n, norm_stats,
+                dtype=torch.float64, device=device,
+            )
             z_t = torch.tensor(np.ascontiguousarray(z_mm[sl, :]),
                                dtype=torch.float64, device=device)
             j_path, aux = rollout_objective(Z=z_t, features=feat, policy=policy, params=params)
@@ -197,6 +249,8 @@ def _eval_policy_on_arrays(
     eval_batch_size: int,
     params,
     device: torch.device,
+    window_feats_list: list[np.ndarray] | None = None,
+    norm_stats: list | None = None,
 ) -> dict[str, float]:
     total = int(feats_mm.shape[0])
     if total != int(z_mm.shape[0]):
@@ -208,13 +262,16 @@ def _eval_policy_on_arrays(
     sum_w = 0.0
     sum_q2 = 0.0
     sum_turn = 0.0
+    wfl = window_feats_list or []
 
     policy.eval()
     with torch.no_grad():
         for start in range(0, total, eval_batch_size):
             sl = slice(start, min(start + eval_batch_size, total))
-            feat = torch.tensor(np.ascontiguousarray(feats_mm[sl, :, :dim_n]),
-                                dtype=torch.float64, device=device)
+            feat = _extract_multiscale_features(
+                feats_mm, wfl, sl, dim_n, norm_stats,
+                dtype=torch.float64, device=device,
+            )
             z_t = torch.tensor(np.ascontiguousarray(z_mm[sl, :]),
                                dtype=torch.float64, device=device)
             j_path, aux = rollout_objective(Z=z_t, features=feat, policy=policy, params=params)
@@ -243,6 +300,8 @@ def _eval_policy_pathwise(
     eval_batch_size: int,
     params,
     device: torch.device,
+    window_feats_list: list[np.ndarray] | None = None,
+    norm_stats: list | None = None,
 ) -> dict[str, np.ndarray]:
     """Evaluate policy on indices with save_paths=True, return numpy arrays."""
     K_plus_1 = params.K + 1
@@ -251,14 +310,17 @@ def _eval_policy_pathwise(
     Q_path_all = np.empty((total, K_plus_1), dtype=np.float64)
     W_T_all = np.empty(total, dtype=np.float64)
     turnover_all = np.empty(total, dtype=np.float64)
+    wfl = window_feats_list or []
 
     policy.eval()
     cursor = 0
     with torch.no_grad():
         for start in range(0, total, eval_batch_size):
             sl = indices[start : start + eval_batch_size]
-            feat = torch.tensor(np.ascontiguousarray(feats_mm[sl, :, :dim_n]),
-                                dtype=torch.float64, device=device)
+            feat = _extract_multiscale_features(
+                feats_mm, wfl, sl, dim_n, norm_stats,
+                dtype=torch.float64, device=device,
+            )
             z_t = torch.tensor(np.ascontiguousarray(z_mm[sl, :]),
                                dtype=torch.float64, device=device)
             _, aux = rollout_objective(Z=z_t, features=feat, policy=policy,
@@ -481,6 +543,7 @@ def _load_data_views(
     m_max: int,
     feature_dtype: np.dtype,
     K: int,
+    windows: list[int] | None = None,
 ) -> dict:
     tag = _dtype_tag(feature_dtype)
     if split_mode == "index":
@@ -509,12 +572,45 @@ def _load_data_views(
         test_idx = np.load(test_idx_path, allow_pickle=False).astype(np.int64, copy=False)
         if np.intersect1d(train_idx, test_idx).size:
             raise ValueError("train/test index overlap detected.")
+
+        # Load windowed feature pools and norm stats
+        pool_window_feats: list[np.ndarray] = []
+        norm_stats_list: list[tuple[np.ndarray, np.ndarray]] | None = None
+        if windows:
+            norm_stats_list = []
+            # Prefix norm stats
+            ns_prefix_path = os.path.join(feature_dir, f"norm_stats_prefix_N{m_max}.npz")
+            if not os.path.exists(ns_prefix_path):
+                raise FileNotFoundError(
+                    f"Missing prefix norm stats: {ns_prefix_path}. "
+                    "Re-run precompute with --windows."
+                )
+            ns_prefix = np.load(ns_prefix_path, allow_pickle=False)
+            norm_stats_list.append((ns_prefix["mean"], ns_prefix["std"]))
+
+            for w in windows:
+                wpool = _load_memmap_checked(
+                    os.path.join(feature_dir, f"pool_logsig_N{m_max}_w{w}_{tag}.npy"),
+                    expected_ndim=3,
+                    expected_dtype=feature_dtype,
+                    name=f"window-{w} feature pool",
+                )
+                pool_window_feats.append(wpool)
+
+                ns_path = os.path.join(feature_dir, f"norm_stats_w{w}_N{m_max}.npz")
+                if not os.path.exists(ns_path):
+                    raise FileNotFoundError(f"Missing window norm stats: {ns_path}")
+                ns = np.load(ns_path, allow_pickle=False)
+                norm_stats_list.append((ns["mean"], ns["std"]))
+
         return {
             "mode": "index",
             "pool_feats": feats_mm,
             "pool_z": z_mm,
             "train_idx": train_idx,
             "test_idx": test_idx,
+            "pool_window_feats": pool_window_feats,
+            "norm_stats": norm_stats_list,
         }
 
     if split_mode == "independent":
@@ -547,12 +643,18 @@ def _load_data_views(
         _validate_z_shape(train_z, K=K)
         _validate_z_shape(test_z, K=K)
 
+        if windows:
+            print("[phase2_train] WARNING: windowed features not supported with "
+                  "split_mode=independent, ignoring --windows")
+
         return {
             "mode": "independent",
             "train_feats": train_feats,
             "train_z": train_z,
             "test_feats": test_feats,
             "test_z": test_z,
+            "pool_window_feats": [],
+            "norm_stats": None,
         }
 
     raise ValueError(f"Unknown split_mode '{split_mode}'")
@@ -596,14 +698,19 @@ def main() -> None:
     print(f"[phase2_train] v_bar={params.v_bar:.2f} (H={H})")
     device = _resolve_device(args.device)
 
+    # Parse multi-scale windows
+    windows = sorted(int(w) for w in args.windows.split(",")) if args.windows else []
+
+    # Feature-run-id: allows loading features from a different precompute run
     run_id = args.run_id
+    feature_run_id = args.feature_run_id if args.feature_run_id else run_id
     feature_dir = make_feature_dir(
         str(p2["features_root"]),
         level=level,
         H=H,
         seed=seed,
         integrator=integrator,
-        run_id=run_id,
+        run_id=feature_run_id,
     )
     if not os.path.isdir(feature_dir):
         raise FileNotFoundError(
@@ -616,7 +723,12 @@ def main() -> None:
         m_max=m_max,
         feature_dtype=feature_dtype,
         K=params.K,
+        windows=windows or None,
     )
+
+    # Extract window feature pools and norm stats from loaded data
+    window_feats_list = data.get("pool_window_feats", [])
+    norm_stats = data.get("norm_stats", None)
 
     # --- Split training pool into train_sub / val_sub to prevent test leakage ---
     val_frac = float(p2.get("val_frac_of_train", 0.2))
@@ -637,7 +749,16 @@ def main() -> None:
     print(f"[phase2_train] train/val/test sizes: {len(train_sub_idx)}/{len(val_idx)}/{_n_test}")
     print("[phase2_train] loaded via memmap")
 
+    # Policy input dimension: prefix + windows
     dim_n = LOGSIG_DIMS[N]
+    n_groups = 1 + len(windows)
+    policy_input_dim = n_groups * dim_n
+    hidden_size = args.hidden if args.hidden is not None else 32
+
+    if windows:
+        print(f"[phase2_train] multi-scale: windows={windows}, n_groups={n_groups}, "
+              f"policy_input_dim={policy_input_dim}, hidden={hidden_size}")
+
     lr = float(p2["learning_rate"])
     grad_clip = float(p2["grad_clip"])
     num_epochs = int(args.num_epochs) if args.num_epochs is not None else int(p2["num_epochs"])
@@ -679,12 +800,14 @@ def main() -> None:
             vm = _eval_policy_on_indices(
                 policy=policy_, feats_mm=data["pool_feats"], z_mm=data["pool_z"],
                 indices=val_idx, dim_n=dim_n, eval_batch_size=eval_batch_size,
-                params=params, device=device)
+                params=params, device=device,
+                window_feats_list=window_feats_list, norm_stats=norm_stats)
         else:
             vm = _eval_policy_on_indices(
                 policy=policy_, feats_mm=data["train_feats"], z_mm=data["train_z"],
                 indices=val_idx, dim_n=dim_n, eval_batch_size=eval_batch_size,
-                params=params, device=device)
+                params=params, device=device,
+                window_feats_list=window_feats_list, norm_stats=norm_stats)
         return float(vm["J"])
 
     global_epoch = 0  # tracks epoch counter across restarts for curve CSV
@@ -695,7 +818,7 @@ def main() -> None:
         rng = np.random.default_rng(restart_seed)
         torch.manual_seed(restart_seed)
 
-        policy = _build_policy(arch, dim_n).to(device=device, dtype=torch.float64)
+        policy = _build_policy(arch, policy_input_dim, hidden=hidden_size).to(device=device, dtype=torch.float64)
         optimizer = torch.optim.Adam(policy.parameters(), lr=lr)
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
             optimizer, mode="max",
@@ -736,10 +859,14 @@ def main() -> None:
             batch_idx = rng.choice(train_sub_idx, size=min(batch_size, len(train_sub_idx)), replace=False)
             if data["mode"] == "index":
                 feat_src, z_src = data["pool_feats"], data["pool_z"]
+                wfl = window_feats_list
             else:
                 feat_src, z_src = data["train_feats"], data["train_z"]
-            feat = torch.tensor(np.ascontiguousarray(feat_src[batch_idx, :, :dim_n]),
-                                dtype=torch.float64, device=device)
+                wfl = []
+            feat = _extract_multiscale_features(
+                feat_src, wfl, batch_idx, dim_n, norm_stats,
+                dtype=torch.float64, device=device,
+            )
             z_t = torch.tensor(np.ascontiguousarray(z_src[batch_idx, :]),
                                dtype=torch.float64, device=device)
 
@@ -787,6 +914,8 @@ def main() -> None:
             eval_batch_size=eval_batch_size,
             params=params,
             device=device,
+            window_feats_list=window_feats_list,
+            norm_stats=norm_stats,
         )
         val_metrics_final = _eval_policy_on_indices(
             policy=policy,
@@ -797,6 +926,8 @@ def main() -> None:
             eval_batch_size=eval_batch_size,
             params=params,
             device=device,
+            window_feats_list=window_feats_list,
+            norm_stats=norm_stats,
         )
         test_metrics = _eval_policy_on_indices(
             policy=policy,
@@ -807,6 +938,8 @@ def main() -> None:
             eval_batch_size=eval_batch_size,
             params=params,
             device=device,
+            window_feats_list=window_feats_list,
+            norm_stats=norm_stats,
         )
         z_train = np.asarray(data["pool_z"][train_sub_idx, :], dtype=np.float64)
         z_test = np.asarray(data["pool_z"][data["test_idx"], :], dtype=np.float64)
@@ -821,6 +954,8 @@ def main() -> None:
             eval_batch_size=eval_batch_size,
             params=params,
             device=device,
+            window_feats_list=window_feats_list,
+            norm_stats=norm_stats,
         )
         val_metrics_final = _eval_policy_on_indices(
             policy=policy,
@@ -831,6 +966,8 @@ def main() -> None:
             eval_batch_size=eval_batch_size,
             params=params,
             device=device,
+            window_feats_list=window_feats_list,
+            norm_stats=norm_stats,
         )
         test_metrics = _eval_policy_on_arrays(
             policy=policy,
@@ -840,6 +977,8 @@ def main() -> None:
             eval_batch_size=eval_batch_size,
             params=params,
             device=device,
+            window_feats_list=window_feats_list,
+            norm_stats=norm_stats,
         )
         z_train = np.asarray(data["train_z"][train_sub_idx, :], dtype=np.float64)
         z_test = np.asarray(data["test_z"], dtype=np.float64)
@@ -916,13 +1055,15 @@ def main() -> None:
         pw_policy = _eval_policy_pathwise(
             policy=policy, feats_mm=data["pool_feats"], z_mm=data["pool_z"],
             indices=data["test_idx"], dim_n=dim_n, eval_batch_size=eval_batch_size,
-            params=params, device=device)
+            params=params, device=device,
+            window_feats_list=window_feats_list, norm_stats=norm_stats)
     else:
         pw_policy = _eval_policy_pathwise(
             policy=policy, feats_mm=data["test_feats"], z_mm=data["test_z"],
             indices=np.arange(int(data["test_feats"].shape[0])),
             dim_n=dim_n, eval_batch_size=eval_batch_size,
-            params=params, device=device)
+            params=params, device=device,
+            window_feats_list=window_feats_list, norm_stats=norm_stats)
 
     # OU-linear pathwise: re-run best rule with save_paths=True
     cz_best = baseline["OU_linear"]["cz"]
@@ -976,6 +1117,11 @@ def main() -> None:
         "n_train": len(train_sub_idx),
         "n_val": len(val_idx),
         "n_test": _n_test,
+        "hidden": hidden_size,
+        "windows": windows,
+        "n_feature_groups": n_groups,
+        "policy_input_dim": policy_input_dim,
+        "feature_run_id": feature_run_id,
         "best_val_J": best_val_j,
         "train_metrics": train_metrics,
         "val_metrics": val_metrics_final,

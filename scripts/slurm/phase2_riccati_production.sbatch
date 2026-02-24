@@ -9,7 +9,7 @@
 #SBATCH --output=results/slurm/riccati_%j.out
 #SBATCH --error=results/slurm/riccati_%j.err
 
-# Phase 2 Riccati HJB benchmark — H=0.5, L1 only, eta=0.001, c=0.
+# Phase 2 Riccati HJB benchmark — H=0.5, L1 only, eta=0.1, c=0.
 # Precompute: 1 H x 5 seeds = 5 tasks.
 # Training:   1 H x 5 seeds x 4 N x 2 arch = 40 tasks, 10 concurrent.
 
@@ -101,7 +101,8 @@ for SEED in "${SEED_LIST[@]}"; do
           --integrator "${INTEGRATOR}" \
           --split-mode "${SPLIT_MODE}" \
           --run-id "${RICCATI_RUN_ID}" \
-          --eta 0.001 \
+          --eta 0.1 \
+          --hidden 64 \
           --c 0 \
           --hjb-benchmark \
           --device "cpu" \

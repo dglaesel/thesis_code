@@ -56,7 +56,7 @@ L3_JOB=$(sbatch --parsable \
 echo "  L3 training job: ${L3_JOB}"
 
 # --- Step 5: Riccati HJB benchmark (self-contained: own precompute + training) ---
-# H=0.5, L1, eta=0.001, c=0, --hjb-benchmark. Uses separate run_id to avoid conflicts.
+# H=0.5, L1, eta=0.1, c=0, --hjb-benchmark. Uses separate run_id to avoid conflicts.
 echo "[5/6] Submitting Riccati HJB benchmark..."
 RICCATI_JOB=$(sbatch --parsable \
   --export=ALL,RUN_ID=${RUN_ID},SPLIT_MODE=${SPLIT_MODE} \

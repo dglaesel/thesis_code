@@ -278,6 +278,57 @@ def compute_logsig_pool(
     return torch.from_numpy(logsigs.astype(np.float32, copy=False))
 
 
+def compute_windowed_logsig_pool(
+    paths_aug: torch.Tensor,
+    m_max: int,
+    window_steps: int,
+    method: str = "O",
+) -> torch.Tensor:
+    """Windowed log-signatures: LogSig(path)_{max(0,k-w),k} for each step k.
+
+    Unlike prefix log-signatures (which grow from t=0), windowed log-signatures
+    use a sliding window of *window_steps* steps, providing local temporal
+    information at a specific time scale.
+
+    For k < window_steps the window shrinks to [0, k] (identical to prefix).
+    At k=0 the log-signature is zero (single-point path).
+
+    Args:
+        paths_aug: Time-augmented paths, shape (M, K+1, 2).
+        m_max: Log-signature truncation level.
+        window_steps: Window width in discrete steps.
+        method: iisignature preparation method.
+
+    Returns:
+        Float32 tensor of shape (M, K+1, logsig_dim).
+    """
+    M, K_plus_1, d = paths_aug.shape
+    K = K_plus_1 - 1
+    if d != 2:
+        raise ValueError(f"Expected path dimension d=2, got d={d}")
+    if m_max not in LOGSIG_DIMS:
+        raise ValueError(f"Unsupported m_max={m_max}. Supported: {sorted(LOGSIG_DIMS)}")
+    if window_steps <= 0:
+        raise ValueError(f"window_steps must be positive, got {window_steps}")
+    if window_steps > K:
+        print(f"[WARNING] window_steps={window_steps} > K={K}; all windows will be prefix-style")
+
+    paths_np = paths_aug.detach().cpu().numpy().astype(np.float64, copy=False)
+    s = iisignature.prepare(d, m_max, method)
+    dim = iisignature.logsiglength(d, m_max)
+    logsigs = np.zeros((M, K_plus_1, dim), dtype=np.float64)
+
+    w = window_steps
+    # Phase 1: k=1..min(w-1, K) — growing window from t=0
+    for k in range(1, min(w, K_plus_1)):
+        logsigs[:, k, :] = iisignature.logsig(paths_np[:, 0:k + 1, :], s)
+    # Phase 2: k=w..K — sliding window of fixed width w
+    for k in range(w, K_plus_1):
+        logsigs[:, k, :] = iisignature.logsig(paths_np[:, k - w:k + 1, :], s)
+
+    return torch.from_numpy(logsigs.astype(np.float32, copy=False))
+
+
 def make_train_test_indices(M: int, train_frac: float, seed: int) -> tuple[np.ndarray, np.ndarray]:
     """Generate deterministic train/test split indices."""
     if not (0.0 < train_frac < 1.0):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from datetime import datetime
@@ -20,6 +21,7 @@ from src.phase2_core import (
     build_phase2_params,
     build_time_augmented_path,
     compute_logsig_pool,
+    compute_windowed_logsig_pool,
     ensure_no_overlap,
     make_feature_dir,
     make_train_test_indices,
@@ -55,6 +57,8 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--K", type=int, default=None, help="Override top-level K for this run")
     p.add_argument("--run-id", type=str, default=None,
                     help="Run identifier for output directory (default: auto-generated timestamp).")
+    p.add_argument("--windows", type=str, default=None,
+                    help="Comma-separated window sizes for multi-scale features (e.g. '5,20,50')")
     p.add_argument("--force", action="store_true", help="Overwrite existing artifacts.")
     return p.parse_args()
 
@@ -235,7 +239,78 @@ def main() -> None:
             m_max=m_max,
             dtype_tag=dtype_tag,
         )
+
+        # --- Multi-scale windowed log-signatures (when --windows specified) ---
+        if args.windows:
+            windows = sorted(int(w) for w in args.windows.split(","))
+            print(f"[phase2_precompute] computing windowed logsig pools: windows={windows}")
+
+            # Train indices (already saved)
+            train_idx = np.load(
+                os.path.join(feature_dir, "train_idx.npy"), allow_pickle=False,
+            )
+
+            # Prefix norm stats from training paths
+            prefix_train = logsigs_np[train_idx]
+            prefix_mean = prefix_train.mean(axis=(0, 1)).astype(np.float32)
+            prefix_std = prefix_train.std(axis=(0, 1)).astype(np.float32)
+            np.savez(
+                os.path.join(feature_dir, f"norm_stats_prefix_N{m_max}.npz"),
+                mean=prefix_mean, std=prefix_std,
+            )
+            del prefix_train
+            print(f"[phase2_precompute] prefix norm stats saved "
+                  f"(mean range [{prefix_mean.min():.4f}, {prefix_mean.max():.4f}])")
+
+            # Free prefix pool to make room for windowed computation
+            del logsigs_np
+
+            # Build time-augmented paths from Z for windowed computation
+            K_val = int(config["K"])
+            T_val = float(config["T"])
+            paths_aug = build_time_augmented_path(
+                torch.from_numpy(Z_np), T_val, K_val,
+            )
+
+            for w in windows:
+                print(f"[phase2_precompute] computing window w={w}...")
+                wpool = compute_windowed_logsig_pool(
+                    paths_aug, m_max, w, method=iis_method,
+                )
+                wpool_np = wpool.numpy().astype(feature_dtype, copy=False)
+                if not np.isfinite(wpool_np).all():
+                    raise FloatingPointError(
+                        f"Non-finite values in windowed logsig pool (w={w})."
+                    )
+
+                wpool_path = os.path.join(
+                    feature_dir, f"pool_logsig_N{m_max}_w{w}_{dtype_tag}.npy",
+                )
+                save_npy(wpool_path, wpool_np)
+
+                # Norm stats from training paths
+                w_train = wpool_np[train_idx]
+                w_mean = w_train.mean(axis=(0, 1)).astype(np.float32)
+                w_std = w_train.std(axis=(0, 1)).astype(np.float32)
+                np.savez(
+                    os.path.join(feature_dir, f"norm_stats_w{w}_N{m_max}.npz"),
+                    mean=w_mean, std=w_std,
+                )
+                del wpool, wpool_np, w_train
+                print(f"[phase2_precompute] window w={w} done")
+
+            del paths_aug
+
+            # Save metadata
+            meta = {"windows": windows, "m_max": m_max}
+            meta_path = os.path.join(feature_dir, "windows_meta.json")
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(meta, f, indent=2)
+            print(f"[phase2_precompute] windows metadata saved")
+
     else:
+        if args.windows:
+            print("[phase2_precompute] WARNING: --windows ignored with split_mode=independent")
         logsigs_train, Z_train = _compute_dataset(
             config=config,
             level=level,

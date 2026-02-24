@@ -9,7 +9,7 @@
 #SBATCH --output=results/slurm/riccati_%j.out
 #SBATCH --error=results/slurm/riccati_%j.err
 
-# Default Riccati comparison: H=0.5, L1, eta=0.001, c=0.
+# Default Riccati comparison: H=0.5, L1, eta=0.1, c=0.
 # For robustness settings, override CONFIG_PATH/H_LIST/SEED_LIST and keep
 # FEATURES_RUN_ID aligned with the precompute namespace.
 
@@ -43,7 +43,7 @@ H_LIST=${H_LIST:-0.5}
 N_LIST=${N_LIST:-"1 2 3 4"}
 SEED_LIST=${SEED_LIST:-"0 1 2 3 4"}
 ARCH_LIST=${ARCH_LIST:-"alin adnn"}
-ETA=${ETA:-0.001}
+ETA=${ETA:-0.1}
 COST_C=${COST_C:-0.0}
 DEVICE=${DEVICE:-cpu}
 FORCE=${FORCE:-1}

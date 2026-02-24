@@ -117,6 +117,7 @@ for i in "${!CONFIGS[@]}"; do
             --integrator "${INTEGRATOR}" \
             --split-mode "${SPLIT_MODE}" \
             --run-id "${ROBUST_RUN_ID}" \
+            --hidden 64 \
             --device "cpu" \
             --force
         ) &
