@@ -64,8 +64,11 @@ mkdir -p results/slurm
 
 # --- Config A: windows + hidden=32 (isolates window effect) ---
 echo "[1/2] Submitting Config A (windows=[5,20,50], hidden=32)..."
-FACT_A_JOB=$(sbatch --parsable \
-  --export=ALL,RUN_ID="${RUN_ID_A}",FEATURE_RUN_ID="${FEATURE_RUN_ID}",SPLIT_MODE="${SPLIT_MODE}",WINDOWS="5,20,50",HIDDEN="32",MAX_PARALLEL="8" \
+# FIX: Set WINDOWS via env prefix, not --export.  sbatch's --export uses commas
+# as the key=value delimiter, so WINDOWS="5,20,50" was silently truncated to
+# WINDOWS="5" (the ",20,50" part was parsed as separate malformed exports).
+FACT_A_JOB=$(WINDOWS="5,20,50" sbatch --parsable \
+  --export=ALL,RUN_ID="${RUN_ID_A}",FEATURE_RUN_ID="${FEATURE_RUN_ID}",SPLIT_MODE="${SPLIT_MODE}",HIDDEN="32",MAX_PARALLEL="8" \
   scripts/slurm/factorial_config_a.sbatch)
 echo "  Config A job: ${FACT_A_JOB}"
 
