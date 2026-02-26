@@ -3,15 +3,16 @@
 #SBATCH --partition=cpu
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=20
+#SBATCH --cpus-per-task=10
 #SBATCH --mem=64G
-#SBATCH --time=02:00:00
-#SBATCH --output=results/slurm/fix_robust_lk_last_%j.out
-#SBATCH --error=results/slurm/fix_robust_lk_last_%j.err
+#SBATCH --time=12:00:00
+#SBATCH --output=results/slurm/fix_robust_lk_last_2402_%j.out
+#SBATCH --error=results/slurm/fix_robust_lk_last_2402_%j.err
 
 # Single missing task: low_kappa H=0.5 seed=1 N=4 arch=adnn
-# Unlike the multi-task scripts that pin OMP_NUM_THREADS=1,
-# here we let PyTorch use all 20 cores for a single process.
+# v2: first attempt (20 threads, 2h) TIMEOUT with 0% CPU — likely thread
+# overhead on small model.  Reverted to OMP=1 (matching all other runs)
+# with 12h walltime.  Similar N=4 DNN tasks took up to ~8h.
 
 set -euo pipefail
 
@@ -22,13 +23,13 @@ module load "$(cat .compiler_module)"
 module load "$(cat .python_module)"
 source venv/bin/activate
 
-export OMP_NUM_THREADS=20
-export MKL_NUM_THREADS=20
-export OPENBLAS_NUM_THREADS=20
-export NUMEXPR_NUM_THREADS=20
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export NUMEXPR_NUM_THREADS=1
 
 echo "[fix-lk-last] single task: low_kappa H=0.5 seed=1 N=4 arch=adnn"
-echo "[fix-lk-last] using ${OMP_NUM_THREADS} threads"
+echo "[fix-lk-last] OMP_NUM_THREADS=${OMP_NUM_THREADS}"
 
 python scripts/phase2_train.py \
   --config "config/robustness_low_kappa.yaml" \
