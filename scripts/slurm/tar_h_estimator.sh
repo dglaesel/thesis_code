@@ -61,15 +61,12 @@ echo "=== Step 3: Creating tar archives ==="
 
 # Data archive: all npz files (bulk)
 echo "  Packing data (npz files)..."
-tar czf ${DEST}/h_estimator_data.tar.gz \
-    -C results h_estimator/*.npz
+(cd results && tar czf h_estimator_data.tar.gz h_estimator/*.npz)
 echo "    -> $(du -h ${DEST}/h_estimator_data.tar.gz | cut -f1)"
 
 # Analysis archive: everything except npz (json, png, logs — small)
 echo "  Packing analysis (json, png, logs)..."
-tar czf ${DEST}/h_estimator_analysis.tar.gz \
-    --exclude='*.npz' \
-    -C results h_estimator
+(cd results && tar czf h_estimator_analysis.tar.gz --exclude='*.npz' h_estimator)
 echo "    -> $(du -h ${DEST}/h_estimator_analysis.tar.gz | cut -f1)"
 
 echo ""
