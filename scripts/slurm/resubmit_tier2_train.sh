@@ -87,7 +87,7 @@ for H in "${H_VALUES[@]}"; do
 done
 
 # --- Submit 6 filtration jobs (precompute → train per K) ---
-for FILT_K in 500 1000 2000; do
+for FILT_K in 500 1000 1500; do
   FPRE_JOB=$(
     sbatch --parsable \
       --export=ALL,RUN_ID="${RUN_ID}",FILT_K="${FILT_K}" \

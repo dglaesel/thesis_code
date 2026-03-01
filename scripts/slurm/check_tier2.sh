@@ -74,7 +74,7 @@ echo "=== SUMMARY COUNTS ==="
 T2_TOTAL=$(find "results/phase2/runs/${RUN}/tier_T2" -name summary.json 2>/dev/null | wc -l)
 echo "Tier 2 main training: ${T2_TOTAL}/200"
 
-for FK in 500 1000 2000; do
+for FK in 500 1000 1500; do
   FILT_COUNT=$(find "results/phase2/runs/${RUN}_filtK${FK}/tier_T2" -name summary.json 2>/dev/null | wc -l)
   echo "Filtration K=${FK}:     ${FILT_COUNT}/10"
 done
@@ -132,12 +132,12 @@ echo "Total main missing: ${TOTAL_MISS}/200"
 echo ""
 
 # =====================================================================
-# 4. FILTRATION EQUALITY (K=500, 1000, 2000)
+# 4. FILTRATION EQUALITY (K=500, 1000, 1500)
 # =====================================================================
 echo "=== FILTRATION EQUALITY (N=4, adnn, H=0.25) ==="
 FILT_TOTAL_MISS=0
 
-for FK in 500 1000 2000; do
+for FK in 500 1000 1500; do
   FRUN="${RUN}_filtK${FK}"
   echo "--- K=${FK} ---"
 
@@ -202,7 +202,7 @@ printf "  %-30s %s\n" "Train dnn N=3"         "$(slurm_runtime tier2_train_dnn_n
 printf "  %-30s %s\n" "Train dnn N=4"         "$(slurm_runtime tier2_train_dnn_n4)"
 printf "  %-30s %s\n" "Filtration K=500"      "$(slurm_runtime filtration)"
 printf "  %-30s %s\n" "Filtration K=1000"     "$(slurm_runtime filtration)"
-printf "  %-30s %s\n" "Filtration K=2000"     "$(slurm_runtime filtration)"
+printf "  %-30s %s\n" "Filtration K=1500"     "$(slurm_runtime filtration)"
 echo ""
 
 # =====================================================================

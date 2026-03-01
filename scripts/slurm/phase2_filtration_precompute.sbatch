@@ -29,7 +29,7 @@ export NUMEXPR_NUM_THREADS=1
 
 CONFIG_PATH=${CONFIG_PATH:-config/default.yaml}
 RUN_ID=${RUN_ID:?ERROR: set RUN_ID before submitting}
-FILT_K=${FILT_K:?ERROR: set FILT_K (500, 1000, or 2000) before submitting}
+FILT_K=${FILT_K:?ERROR: set FILT_K (500, 1000, or 1500) before submitting}
 SPLIT_MODE=${SPLIT_MODE:-index}
 MAX_PARALLEL=${MAX_PARALLEL:-10}
 WINDOWS=${WINDOWS:-5,20,50}

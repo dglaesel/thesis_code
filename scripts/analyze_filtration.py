@@ -19,7 +19,7 @@ def _parse_args():
     p.add_argument("--run-id", type=str, required=True)
     p.add_argument("--runs-root", type=str, default="results/phase2/runs")
     p.add_argument("--output-dir", type=str, default="results/analysis")
-    p.add_argument("--K-values", type=str, default="200,500,1000,2000",
+    p.add_argument("--K-values", type=str, default="500,1000,1500",
                     help="Comma-separated K values to analyze.")
     return p.parse_args()
 

@@ -29,7 +29,7 @@ echo "   3. adnn N=3 × 5H     —   5 tasks, 10h walltime each"
 echo "   4. adnn N=4 × 5H     —   5 tasks, 18h walltime each"
 echo ""
 echo " Filtration (precompute 4h + train 16h, per K):"
-echo "   K=500, K=1000, K=2000"
+echo "   K=500, K=1000, K=1500"
 echo ""
 
 mkdir -p results/slurm
@@ -88,7 +88,7 @@ done
 # ---------------------------------------------------------------
 # Stage 3: Filtration (precompute → train, per K value)
 # ---------------------------------------------------------------
-for FILT_K in 500 1000 2000; do
+for FILT_K in 500 1000 1500; do
   FPRE_JOB=$(
     sbatch --parsable \
       --export=ALL,RUN_ID="${RUN_ID}",FILT_K="${FILT_K}" \

@@ -10,7 +10,7 @@
 #SBATCH --error=results/slurm/filtration_%j.err
 
 # Phase 2 filtration equality experiment for one K value.
-# Submit 3 times: FILT_K=500, FILT_K=1000, FILT_K=2000
+# Submit 3 times: FILT_K=500, FILT_K=1000, FILT_K=1500
 #
 # Per K: precompute standard + oracle (10 tasks: 5seeds × 2),
 #        then train (10 tasks: N=4 × adnn × 5seeds × 2(std+oracle))
@@ -33,7 +33,7 @@ export NUMEXPR_NUM_THREADS=1
 
 CONFIG_PATH=${CONFIG_PATH:-config/default.yaml}
 RUN_ID=${RUN_ID:?ERROR: set RUN_ID before submitting}
-FILT_K=${FILT_K:?ERROR: set FILT_K (500, 1000, or 2000) before submitting}
+FILT_K=${FILT_K:?ERROR: set FILT_K (500, 1000, or 1500) before submitting}
 SPLIT_MODE=${SPLIT_MODE:-index}
 MAX_PARALLEL=${MAX_PARALLEL:-10}
 WINDOWS=${WINDOWS:-5,20,50}

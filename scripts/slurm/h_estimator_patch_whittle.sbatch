@@ -31,6 +31,6 @@ echo "[whittle-patch] Patching npz files in ${DATADIR}"
 python scripts/h_estimator_patch_whittle.py --datadir "${DATADIR}"
 
 echo "[whittle-patch] Re-running aggregate analysis"
-python scripts/h_estimator_aggregate.py --datadir "${DATADIR}" --outdir "${DATADIR}"
+python scripts/h_estimator_aggregate.py --indir "${DATADIR}" --outdir "${DATADIR}"
 
 echo "[whittle-patch] Done"
