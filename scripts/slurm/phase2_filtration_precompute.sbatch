@@ -10,7 +10,13 @@
 #SBATCH --error=results/slurm/filtration_pre_%j.err
 
 # Filtration precompute: standard + oracle features for one K value.
-# 10 tasks (5 seeds × 2 variants), all parallel. ~30 min actual.
+# Two phases to avoid OOM: standard (d=2, small) first, then oracle (d=3, large).
+#
+# Oracle memory per task (N=4, M=131072):
+#   K=500:  ~15-20 GB    K=1000: ~25-35 GB    K=1500: ~40-55 GB
+# Standard is ~4x smaller.
+#
+# Override MAX_PARALLEL_STD and MAX_PARALLEL_ORA via --export for large K.
 
 set -euo pipefail
 
@@ -31,7 +37,8 @@ CONFIG_PATH=${CONFIG_PATH:-config/default.yaml}
 RUN_ID=${RUN_ID:?ERROR: set RUN_ID before submitting}
 FILT_K=${FILT_K:?ERROR: set FILT_K (500, 1000, or 1500) before submitting}
 SPLIT_MODE=${SPLIT_MODE:-index}
-MAX_PARALLEL=${MAX_PARALLEL:-10}
+MAX_PARALLEL_STD=${MAX_PARALLEL_STD:-5}
+MAX_PARALLEL_ORA=${MAX_PARALLEL_ORA:-2}
 WINDOWS=${WINDOWS:-5,20,50}
 
 FILT_RUN_ID="${RUN_ID}_filtK${FILT_K}"
@@ -42,13 +49,13 @@ SEED_LIST=(0 1 2 3 4)
 LEVEL=L1
 INTEGRATOR=exact
 
+# ========== Phase 1: Standard features (d=2) ==========
 RUNNING=0
 FAIL=0
 
-echo "[filt-pre K=${FILT_K}] Precompute standard + oracle"
+echo "[filt-pre K=${FILT_K}] Phase 1: standard features (d=2), max_parallel=${MAX_PARALLEL_STD}"
 
 for SEED in "${SEED_LIST[@]}"; do
-  # Standard features (d=2)
   (
     echo "[filt-pre] K=${FILT_K} seed=${SEED} standard"
     python scripts/phase2_precompute.py \
@@ -66,7 +73,21 @@ for SEED in "${SEED_LIST[@]}"; do
   ) &
   RUNNING=$(( RUNNING + 1 ))
 
-  # Oracle features (d=3)
+  if (( RUNNING >= MAX_PARALLEL_STD )); then
+    wait -n || FAIL=$(( FAIL + 1 ))
+    RUNNING=$(( RUNNING - 1 ))
+  fi
+done
+
+wait || FAIL=$(( FAIL + 1 ))
+echo "[filt-pre K=${FILT_K}] Phase 1 done, ${FAIL} failed"
+
+# ========== Phase 2: Oracle features (d=3) ==========
+RUNNING=0
+
+echo "[filt-pre K=${FILT_K}] Phase 2: oracle features (d=3), max_parallel=${MAX_PARALLEL_ORA}"
+
+for SEED in "${SEED_LIST[@]}"; do
   (
     echo "[filt-pre] K=${FILT_K} seed=${SEED} oracle"
     python scripts/phase2_precompute.py \
@@ -85,15 +106,16 @@ for SEED in "${SEED_LIST[@]}"; do
   ) &
   RUNNING=$(( RUNNING + 1 ))
 
-  if (( RUNNING >= MAX_PARALLEL )); then
+  if (( RUNNING >= MAX_PARALLEL_ORA )); then
     wait -n || FAIL=$(( FAIL + 1 ))
     RUNNING=$(( RUNNING - 1 ))
   fi
 done
 
 wait || FAIL=$(( FAIL + 1 ))
+echo "[filt-pre K=${FILT_K}] Phase 2 done, ${FAIL} failed"
 
-echo "[filt-pre K=${FILT_K}] completed, ${FAIL} failed"
+echo "[filt-pre K=${FILT_K}] all phases complete, total failures: ${FAIL}"
 if (( FAIL > 0 )); then
   exit 1
 fi
