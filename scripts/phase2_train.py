@@ -20,7 +20,12 @@ sys.path.insert(0, _project_root)
 
 from src.phase2_core import (
     LOGSIG_DIMS,
+    LOGSIG_DIMS_3D,
+    Phase2Params,
     build_phase2_params,
+    build_tier2_params,
+    dtype_from_name,
+    dtype_tag,
     feature_dim_from_level,
     format_float_tag,
     make_feature_dir,
@@ -65,10 +70,16 @@ def _parse_args() -> argparse.Namespace:
                     help="Include HJB Riccati benchmark (requires H=0.5, L1, eta>0).")
     p.add_argument("--windows", type=str, default=None,
                     help="Comma-separated window sizes to load (e.g. '5,20,50')")
-    p.add_argument("--hidden", type=int, default=None,
-                    help="Override DNN hidden layer width (default 32)")
+    p.add_argument("--hidden", type=int, default=64,
+                    help="DNN hidden layer width (default 64).")
     p.add_argument("--feature-run-id", type=str, default=None,
                     help="Run ID for precomputed features (defaults to --run-id)")
+    p.add_argument("--K", type=int, default=None,
+                    help="Override top-level K (number of time steps) for this run.")
+    p.add_argument("--tier", type=str, default=None, choices=["T1", "T2"],
+                    help="T1 (default) or T2 (CIR stochastic vol + ESTAR).")
+    p.add_argument("--oracle", action="store_true",
+                    help="Use 3D oracle features (t, Z_t, V_t). Requires --tier T2.")
     p.add_argument("--force", action="store_true", help="Overwrite existing run directory contents.")
     return p.parse_args()
 
@@ -82,18 +93,6 @@ def _resolve_device(device_arg: str) -> torch.device:
     if device_arg == "auto":
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")
     return torch.device(device_arg)
-
-
-def _dtype_from_name(name: str) -> np.dtype:
-    if name.lower() == "float32":
-        return np.dtype(np.float32)
-    if name.lower() == "float64":
-        return np.dtype(np.float64)
-    raise ValueError(f"Unsupported feature_dtype '{name}'.")
-
-
-def _dtype_tag(dtype: np.dtype) -> str:
-    return "fp32" if dtype == np.dtype(np.float32) else "fp64"
 
 
 def _load_memmap_checked(
@@ -118,8 +117,10 @@ def _validate_feature_shape(
     *,
     K: int,
     m_max: int,
+    expected_dim: int | None = None,
 ) -> None:
-    expected_dim = feature_dim_from_level(m_max)
+    if expected_dim is None:
+        expected_dim = feature_dim_from_level(m_max)
     if feats.shape[1] != K + 1:
         raise ValueError(f"Feature time dimension mismatch: expected {K + 1}, got {feats.shape[1]}")
     if feats.shape[2] != expected_dim:
@@ -133,7 +134,7 @@ def _validate_z_shape(Z: np.ndarray, *, K: int) -> None:
         raise ValueError(f"Spread path time dimension mismatch: expected {K + 1}, got {Z.shape[1]}")
 
 
-def _build_policy(arch: str, dim_in: int, hidden: int = 32) -> torch.nn.Module:
+def _build_policy(arch: str, dim_in: int, hidden: int = 64) -> torch.nn.Module:
     if arch == "alin":
         return LinearPolicy(dim_in).to(dtype=torch.float64)
     if arch == "adnn":
@@ -544,8 +545,9 @@ def _load_data_views(
     feature_dtype: np.dtype,
     K: int,
     windows: list[int] | None = None,
+    expected_feature_dim: int | None = None,
 ) -> dict:
-    tag = _dtype_tag(feature_dtype)
+    tag = dtype_tag(feature_dtype)
     if split_mode == "index":
         feats_mm = _load_memmap_checked(
             os.path.join(feature_dir, f"pool_logsig_N{m_max}_{tag}.npy"),
@@ -559,7 +561,7 @@ def _load_data_views(
             expected_dtype=np.dtype(np.float32),
             name="spread pool",
         )
-        _validate_feature_shape(feats_mm, K=K, m_max=m_max)
+        _validate_feature_shape(feats_mm, K=K, m_max=m_max, expected_dim=expected_feature_dim)
         _validate_z_shape(z_mm, K=K)
 
         train_idx_path = os.path.join(feature_dir, "train_idx.npy")
@@ -638,8 +640,8 @@ def _load_data_views(
             expected_dtype=np.dtype(np.float32),
             name="test spread pool",
         )
-        _validate_feature_shape(train_feats, K=K, m_max=m_max)
-        _validate_feature_shape(test_feats, K=K, m_max=m_max)
+        _validate_feature_shape(train_feats, K=K, m_max=m_max, expected_dim=expected_feature_dim)
+        _validate_feature_shape(test_feats, K=K, m_max=m_max, expected_dim=expected_feature_dim)
         _validate_z_shape(train_z, K=K)
         _validate_z_shape(test_z, K=K)
 
@@ -665,6 +667,15 @@ def main() -> None:
     config = _load_config(args.config)
     p2 = config["phase2"]
 
+    # Apply CLI overrides to config before building params
+    if args.K is not None:
+        config["K"] = args.K
+
+    tier = (args.tier or "T1").upper()
+    oracle = args.oracle
+    if oracle and tier != "T2":
+        raise ValueError("--oracle requires --tier T2")
+
     level = args.level
     H = float(args.H)
     seed = int(args.seed)
@@ -681,8 +692,11 @@ def main() -> None:
     if N > m_max:
         raise ValueError(f"N={N} cannot exceed m_max={m_max}.")
 
-    feature_dtype = _dtype_from_name(str(p2["feature_dtype"]))
-    params = build_phase2_params(config, level, H)
+    feature_dtype = dtype_from_name(str(p2["feature_dtype"]))
+    if tier == "T2":
+        params = build_tier2_params(config, level, H)
+    else:
+        params = build_phase2_params(config, level, H)
     # CLI overrides for objective parameters (Riccati comparison uses --eta 0.001 --c 0)
     import dataclasses
     overrides = {}
@@ -712,11 +726,23 @@ def main() -> None:
         integrator=integrator,
         run_id=feature_run_id,
     )
+    # Tier 2 / oracle path adjustments (must match precompute output layout)
+    if tier == "T2":
+        parts = feature_dir.split(os.sep)
+        for i, p in enumerate(parts):
+            if p == feature_run_id:
+                parts.insert(i + 1, "tier_T2")
+                break
+        feature_dir = os.sep.join(parts)
+    if oracle:
+        feature_dir = feature_dir + "_oracle"
     if not os.path.isdir(feature_dir):
         raise FileNotFoundError(
             f"Feature directory not found: {feature_dir}. Run phase2_precompute first."
         )
 
+    # For oracle, expected feature dim comes from 3D logsig table
+    expected_feat_dim = LOGSIG_DIMS_3D[m_max] if oracle else None
     data = _load_data_views(
         feature_dir=feature_dir,
         split_mode=split_mode,
@@ -724,6 +750,7 @@ def main() -> None:
         feature_dtype=feature_dtype,
         K=params.K,
         windows=windows or None,
+        expected_feature_dim=expected_feat_dim,
     )
 
     # Extract window feature pools and norm stats from loaded data
@@ -750,10 +777,11 @@ def main() -> None:
     print("[phase2_train] loaded via memmap")
 
     # Policy input dimension: prefix + windows
-    dim_n = LOGSIG_DIMS[N]
+    logsig_dims = LOGSIG_DIMS_3D if oracle else LOGSIG_DIMS
+    dim_n = logsig_dims[N]
     n_groups = 1 + len(windows)
     policy_input_dim = n_groups * dim_n
-    hidden_size = args.hidden if args.hidden is not None else 32
+    hidden_size = args.hidden
 
     if windows:
         print(f"[phase2_train] multi-scale: windows={windows}, n_groups={n_groups}, "
@@ -771,16 +799,21 @@ def main() -> None:
     epochs_per_audition = int(p2.get("epochs_per_audition", 30))
 
     runs_root = str(p2["runs_root"])
+    tier_prefix = "tier_T2" if tier == "T2" else ""
+    oracle_suffix = "_oracle" if oracle else ""
     run_dir = os.path.join(
         runs_root,
         run_id,
+        tier_prefix,
         f"level_{level}",
         f"H_{format_float_tag(H)}",
         f"seed_{seed}",
         f"integrator_{integrator}",
         f"N_{N}",
-        f"arch_{arch}",
+        f"arch_{arch}{oracle_suffix}",
     )
+    # Clean empty path components (tier_prefix="" gives double separator)
+    run_dir = os.path.normpath(run_dir)
     if os.path.isdir(run_dir) and not args.force:
         # Allow re-run into existing directory only if empty-ish.
         existing = [x for x in os.listdir(run_dir) if not x.startswith(".")]
@@ -1100,8 +1133,12 @@ def main() -> None:
           f"mdd={risk_metrics['policy']['mean_mdd']:.4f}")
 
     elapsed = time.time() - t_start
+    d_path = 3 if oracle else 2
     summary = {
         "level": level,
+        "tier": tier,
+        "oracle": oracle,
+        "d_path": d_path,
         "H": H,
         "seed": seed,
         "N": N,
@@ -1143,15 +1180,17 @@ def main() -> None:
     _fan_mod.plot_fan(run_dir, os.path.join(run_dir, "wealth_fan.png"), dpi=120)
 
     manifest_path = str(p2["manifest_path"])
+    tier_tag = f"_{tier.lower()}" if tier != "T1" else ""
+    oracle_tag = "_oracle" if oracle else ""
     append_manifest_line(
         manifest_path=manifest_path,
         created_at_utc=utc_now_iso(),
-        phase=f"phase2_train_{arch}_N{N}_{integrator}",
+        phase=f"phase2_train_{arch}_N{N}_{integrator}{tier_tag}{oracle_tag}",
         world=level,
         H=H,
         seed=seed,
         split_mode=split_mode,
-        d=2,
+        d=d_path,
         m_max=m_max,
         iisignature_method=str(p2["iisignature_method"]),
         M=manifest_M,

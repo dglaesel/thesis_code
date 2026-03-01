@@ -22,10 +22,10 @@ class LinearPolicy(nn.Module):
 class DNNPolicy(nn.Module):
     """Two-layer ReLU network: Linear(in, h) -> ReLU -> Linear(h, 1).
 
-    Architecture matches Chapter 7 Section 7.5: one hidden layer, h=32.
+    Architecture matches Chapter 7 Section 7.5: one hidden layer, h=64.
     """
 
-    def __init__(self, in_dim: int, hidden: int = 32):
+    def __init__(self, in_dim: int, hidden: int = 64):
         super().__init__()
         self.net = nn.Sequential(
             nn.Linear(in_dim, hidden, dtype=torch.float64),

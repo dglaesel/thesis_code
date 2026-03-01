@@ -14,6 +14,17 @@ import numpy as np
 import torch
 
 
+def _make_rng(seed: Optional[int]) -> np.random.RandomState:
+    """Create a local RandomState with the same MT19937 + Box-Muller pipeline
+    as the legacy ``np.random.seed`` / ``np.random.randn`` API.
+
+    This avoids polluting global RNG state while producing an identical
+    random stream to the original code, so existing Tier 1 production
+    results remain exactly reproducible.
+    """
+    return np.random.RandomState(seed)
+
+
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
@@ -70,11 +81,10 @@ def simulate_fbm_cholesky(
     Returns:
         Tensor of shape [M, K+1] with B^H_0 = 0.
     """
-    if seed is not None:
-        np.random.seed(seed)
+    rng = _make_rng(seed)
 
     L = _get_cholesky_factor(H, T, K)  # [K, K]
-    Z = np.random.randn(M, K)
+    Z = rng.randn(M, K)
     B_H_inner = Z @ L.T  # [M, K]
 
     B_H = np.zeros((M, K + 1))
@@ -168,8 +178,7 @@ def simulate_fbm_davies_harte(
     Returns:
         Tensor of shape [M, K+1] with B^H_0 = 0.
     """
-    if seed is not None:
-        np.random.seed(seed)
+    rng = _make_rng(seed)
 
     n = 2 * K
     sqrt_eig = _get_dh_sqrt_eigenvalues(H, T, K)  # [K+1]
@@ -177,10 +186,10 @@ def simulate_fbm_davies_harte(
     # Construct Hermitian-symmetric noise in rfft format: (M, K+1) complex.
     # Boundary terms (DC and Nyquist) are real; interior terms are complex.
     Z = np.empty((M, K + 1), dtype=np.complex128)
-    Z[:, 0] = np.random.randn(M)                 # DC: real
-    Z[:, K] = np.random.randn(M)                 # Nyquist: real
+    Z[:, 0] = rng.randn(M)                         # DC: real
+    Z[:, K] = rng.randn(M)                         # Nyquist: real
     Z[:, 1:K] = (
-        np.random.randn(M, K - 1) + 1j * np.random.randn(M, K - 1)
+        rng.randn(M, K - 1) + 1j * rng.randn(M, K - 1)
     ) / np.sqrt(2)
 
     # Multiply by sqrt eigenvalues in frequency domain.

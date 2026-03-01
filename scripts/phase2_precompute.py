@@ -18,10 +18,18 @@ _project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, _project_root)
 
 from src.phase2_core import (
+    LOGSIG_DIMS_3D,
+    Phase2Params,
+    build_cir_params,
     build_phase2_params,
+    build_tier2_params,
     build_time_augmented_path,
+    build_time_augmented_path_3d,
     compute_logsig_pool,
+    compute_logsig_pool_nd,
     compute_windowed_logsig_pool,
+    dtype_from_name,
+    dtype_tag,
     ensure_no_overlap,
     make_feature_dir,
     make_train_test_indices,
@@ -29,20 +37,8 @@ from src.phase2_core import (
     sigma_bounds,
     sigma_state,
     simulate_spread_paths,
+    simulate_tier2_spread_paths,
 )
-from src.repro_manifest import append_manifest_line, get_code_version_id, get_python_version, utc_now_iso
-
-
-def _dtype_from_name(name: str) -> np.dtype:
-    if name.lower() == "float32":
-        return np.dtype(np.float32)
-    if name.lower() == "float64":
-        return np.dtype(np.float64)
-    raise ValueError(f"Unsupported feature_dtype '{name}'. Use float32 or float64.")
-
-
-def _dtype_tag(dtype: np.dtype) -> str:
-    return "fp32" if dtype == np.dtype(np.float32) else "fp64"
 
 
 def _parse_args() -> argparse.Namespace:
@@ -59,6 +55,10 @@ def _parse_args() -> argparse.Namespace:
                     help="Run identifier for output directory (default: auto-generated timestamp).")
     p.add_argument("--windows", type=str, default=None,
                     help="Comma-separated window sizes for multi-scale features (e.g. '5,20,50')")
+    p.add_argument("--tier", type=str, default=None, choices=["T1", "T2"],
+                    help="T1 (default) or T2 (CIR stochastic vol + ESTAR).")
+    p.add_argument("--oracle", action="store_true",
+                    help="Build 3D oracle features (t, Z_t, V_t). Requires --tier T2.")
     p.add_argument("--force", action="store_true", help="Overwrite existing artifacts.")
     return p.parse_args()
 
@@ -131,6 +131,47 @@ def _save_independent_mode(
     save_npy(paths[3], Z_test.astype(np.float32, copy=False))
 
 
+def _compute_tier2_dataset(
+    *,
+    config: dict,
+    level: str,
+    H: float,
+    seed: int,
+    M: int,
+    m_max: int,
+    iis_method: str,
+    feature_dtype: np.dtype,
+    oracle: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Simulate Tier 2 paths and extract log-signatures.  Returns (logsigs, Z, V)."""
+    params = build_tier2_params(config, level, H)
+    cir_params = build_cir_params(config)
+    seed_offset = int(config["tier2"].get("seed_cir_offset", 10000))
+
+    B_H, Z, V = simulate_tier2_spread_paths(
+        H=H, M=M, params=params, cir_params=cir_params,
+        seed=seed, seed_cir_offset=seed_offset, fbm_method="davies-harte",
+    )
+
+    if oracle:
+        paths_aug = build_time_augmented_path_3d(Z, V, params.T, params.K)
+        logsigs = compute_logsig_pool_nd(paths_aug, m_max=m_max, method=iis_method)
+    else:
+        paths_aug = build_time_augmented_path(Z, params.T, params.K)
+        logsigs = compute_logsig_pool(paths_aug, m_max=m_max, method=iis_method)
+
+    logsigs_np = logsigs.numpy().astype(feature_dtype, copy=False)
+    z_np = Z.numpy().astype(np.float32, copy=False)
+    v_np = V.numpy().astype(np.float32, copy=False)
+    if not np.isfinite(logsigs_np).all():
+        raise FloatingPointError("Non-finite values in Tier 2 log-signatures.")
+    if not np.isfinite(z_np).all():
+        raise FloatingPointError("Non-finite values in Tier 2 spread paths.")
+    if not np.isfinite(v_np).all():
+        raise FloatingPointError("Non-finite values in CIR variance paths.")
+    return logsigs_np, z_np, v_np
+
+
 def _compute_dataset(
     *,
     config: dict,
@@ -186,6 +227,11 @@ def main() -> None:
     if split_mode not in {"index", "independent"}:
         raise ValueError(f"Invalid split_mode '{split_mode}'")
 
+    tier = (args.tier or "T1").upper()
+    oracle = args.oracle
+    if oracle and tier != "T2":
+        raise ValueError("--oracle requires --tier T2")
+
     level = args.level
     H = float(args.H)
     seed = int(args.seed)
@@ -194,15 +240,17 @@ def main() -> None:
     M = int(args.M) if args.M is not None else int(p2["M"])
     m_max = int(p2["m_max"])
     iis_method = str(p2["iisignature_method"])
-    feature_dtype = _dtype_from_name(str(p2["feature_dtype"]))
-    dtype_tag = _dtype_tag(feature_dtype)
+    feature_dtype = dtype_from_name(str(p2["feature_dtype"]))
+    dtag = dtype_tag(feature_dtype)
 
     run_id = args.run_id
     if run_id is None:
         run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
 
     feature_root = str(p2["features_root"])
-    feature_dir = make_feature_dir(
+
+    # Build feature directory — Tier 2 gets tier_T2/ prefix, oracle gets _oracle suffix
+    base_dir = make_feature_dir(
         feature_root,
         level=level,
         H=H,
@@ -210,13 +258,135 @@ def main() -> None:
         integrator=integrator,
         run_id=run_id,
     )
+    if tier != "T1":
+        tier_prefix = f"tier_{tier}"
+        parts = base_dir.split(os.sep)
+        run_id_pos = None
+        for i, p in enumerate(parts):
+            if p == run_id:
+                run_id_pos = i
+                break
+        if run_id_pos is not None:
+            parts.insert(run_id_pos + 1, tier_prefix)
+        feature_dir = os.sep.join(parts)
+    else:
+        feature_dir = base_dir
+    if oracle:
+        feature_dir = feature_dir + "_oracle"
     Path(feature_dir).mkdir(parents=True, exist_ok=True)
 
-    print(f"[phase2_precompute] run_id={run_id}")
+    d_path = 3 if oracle else 2
+
+    print(f"[phase2_precompute] run_id={run_id}, tier={tier}")
     print(f"[phase2_precompute] level={level}, H={H}, seed={seed}, split_mode={split_mode}")
     print(f"[phase2_precompute] integrator={integrator}, M={M}, m_max={m_max}, dtype={feature_dtype.name}")
+    if oracle:
+        print(f"[phase2_precompute] oracle mode: d={d_path}, logsig dims={LOGSIG_DIMS_3D}")
 
-    if split_mode == "index":
+    if tier == "T2":
+        # --- Tier 2: CIR stochastic vol + ESTAR mean-reversion ---
+        if split_mode != "index":
+            raise ValueError("Tier 2 only supports split_mode=index")
+
+        logsigs_np, Z_np, V_np = _compute_tier2_dataset(
+            config=config,
+            level=level,
+            H=H,
+            seed=seed,
+            M=M,
+            m_max=m_max,
+            iis_method=iis_method,
+            feature_dtype=feature_dtype,
+            oracle=oracle,
+        )
+
+        split_seed = int(seed + int(p2.get("split_seed_offset", 12345)))
+        _save_index_mode(
+            feature_dir,
+            logsigs_np,
+            Z_np,
+            split_seed=split_seed,
+            train_frac=float(p2["train_frac"]),
+            force=args.force,
+            m_max=m_max,
+            dtype_tag=dtag,
+        )
+        v_path = os.path.join(feature_dir, "pool_V_fp32.npy")
+        save_npy(v_path, V_np)
+        print(f"[phase2_precompute] saved CIR variance paths: {v_path}")
+
+        # --- Multi-scale windowed log-signatures for Tier 2 ---
+        if args.windows:
+            windows = sorted(int(w) for w in args.windows.split(","))
+            print(f"[phase2_precompute] computing Tier 2 windowed logsig pools: windows={windows}")
+
+            # Train indices (already saved)
+            train_idx = np.load(
+                os.path.join(feature_dir, "train_idx.npy"), allow_pickle=False,
+            )
+
+            # Prefix norm stats from training paths
+            prefix_train = logsigs_np[train_idx]
+            prefix_mean = prefix_train.mean(axis=(0, 1)).astype(np.float32)
+            prefix_std = prefix_train.std(axis=(0, 1)).astype(np.float32)
+            np.savez(
+                os.path.join(feature_dir, f"norm_stats_prefix_N{m_max}.npz"),
+                mean=prefix_mean, std=prefix_std,
+            )
+            del prefix_train
+            print(f"[phase2_precompute] prefix norm stats saved "
+                  f"(mean range [{prefix_mean.min():.4f}, {prefix_mean.max():.4f}])")
+
+            # Free prefix pool to make room for windowed computation
+            del logsigs_np
+
+            # Build time-augmented paths for windowed computation
+            K_val = int(config["K"])
+            T_val = float(config["T"])
+            Z_torch = torch.from_numpy(Z_np)
+            if oracle:
+                V_torch = torch.from_numpy(V_np)
+                paths_aug = build_time_augmented_path_3d(Z_torch, V_torch, T_val, K_val)
+            else:
+                paths_aug = build_time_augmented_path(Z_torch, T_val, K_val)
+
+            for w in windows:
+                print(f"[phase2_precompute] computing window w={w}...")
+                wpool = compute_windowed_logsig_pool(
+                    paths_aug, m_max, w, method=iis_method,
+                )
+                wpool_np = wpool.numpy().astype(feature_dtype, copy=False)
+                if not np.isfinite(wpool_np).all():
+                    raise FloatingPointError(
+                        f"Non-finite values in Tier 2 windowed logsig pool (w={w})."
+                    )
+
+                wpool_path = os.path.join(
+                    feature_dir, f"pool_logsig_N{m_max}_w{w}_{dtag}.npy",
+                )
+                save_npy(wpool_path, wpool_np)
+
+                # Norm stats from training paths
+                w_train = wpool_np[train_idx]
+                w_mean = w_train.mean(axis=(0, 1)).astype(np.float32)
+                w_std = w_train.std(axis=(0, 1)).astype(np.float32)
+                np.savez(
+                    os.path.join(feature_dir, f"norm_stats_w{w}_N{m_max}.npz"),
+                    mean=w_mean, std=w_std,
+                )
+                del wpool, wpool_np, w_train
+                print(f"[phase2_precompute] window w={w} done")
+
+            del paths_aug
+
+            # Save metadata
+            meta = {"windows": windows, "m_max": m_max, "d": d_path}
+            meta_path = os.path.join(feature_dir, "windows_meta.json")
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(meta, f, indent=2)
+            print(f"[phase2_precompute] windows metadata saved")
+
+    elif split_mode == "index":
         logsigs_np, Z_np = _compute_dataset(
             config=config,
             level=level,
@@ -237,7 +407,7 @@ def main() -> None:
             train_frac=float(p2["train_frac"]),
             force=args.force,
             m_max=m_max,
-            dtype_tag=dtype_tag,
+            dtype_tag=dtag,
         )
 
         # --- Multi-scale windowed log-signatures (when --windows specified) ---
@@ -284,7 +454,7 @@ def main() -> None:
                     )
 
                 wpool_path = os.path.join(
-                    feature_dir, f"pool_logsig_N{m_max}_w{w}_{dtype_tag}.npy",
+                    feature_dir, f"pool_logsig_N{m_max}_w{w}_{dtag}.npy",
                 )
                 save_npy(wpool_path, wpool_np)
 
@@ -342,19 +512,19 @@ def main() -> None:
             Z_test=Z_test,
             force=args.force,
             m_max=m_max,
-            dtype_tag=dtype_tag,
+            dtype_tag=dtag,
         )
 
     manifest_path = str(p2["manifest_path"])
     append_manifest_line(
         manifest_path=manifest_path,
         created_at_utc=utc_now_iso(),
-        phase="phase2_precompute",
+        phase=f"phase2_precompute{'_T2' if tier == 'T2' else ''}{'_oracle' if oracle else ''}",
         world=level,
         H=H,
         seed=seed,
         split_mode=split_mode,
-        d=2,
+        d=d_path,
         m_max=m_max,
         iisignature_method=iis_method,
         M=M,

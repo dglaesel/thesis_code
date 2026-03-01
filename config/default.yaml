@@ -92,7 +92,7 @@ phase2:
   M: 131072
   batch_size: 4096
   eval_batch_size: 4096
-  num_epochs: 1500
+  num_epochs: 5000
   learning_rate: 1.0e-3
   grad_clip: 1.0
   eval_every: 20
@@ -122,6 +122,17 @@ phase2:
     ou_cq_grid: [0.0, 0.1, 0.25, 0.5, 1.0, 2.0]
     zscore_entry_grid: [1.0, 1.5, 2.0]
     zscore_exit_grid: [0.25, 0.5, 0.75]
+
+# --- Tier 2 (CIR stochastic volatility + ESTAR mean-reversion, Chapter 7) ---
+tier2:
+  alpha_cir: 3.0
+  theta: 0.04
+  xi: 0.30
+  V0: 0.04
+  delta_kappa: 5.0
+  gamma: 50.0
+  kappa0: 5.0
+  seed_cir_offset: 10000
 
 # --- Robustness check (perturbed parameters, subset of H grid) ---
 robustness:

@@ -15,6 +15,16 @@ from src.fbm import simulate_fbm
 from src.signatures import compute_logsignatures, time_augment
 
 LOGSIG_DIMS = {1: 2, 2: 3, 3: 5, 4: 8, 5: 14}
+LOGSIG_DIMS_3D = {1: 3, 2: 6, 3: 14, 4: 32}
+
+
+@dataclass(frozen=True)
+class CIRParams:
+    """dV = alpha*(theta-V)dt + xi*sqrt(V)dW."""
+    alpha_cir: float
+    theta: float
+    xi: float
+    V0: float
 
 
 @dataclass(frozen=True)
@@ -46,6 +56,7 @@ def format_float_tag(x: float) -> str:
     return s.replace("-", "m").replace(".", "p")
 
 
+# Legacy L2/L3 state-dependent functions — kept for completeness; Tier 2 uses CIR vol instead.
 def sigma_state(z: torch.Tensor, p: Phase2Params) -> torch.Tensor:
     """State-dependent volatility: sigma(z) = sigma_min + delta_sigma * tanh(beta * (z-mu)^2)."""
     return p.sigma_min + p.delta_sigma * torch.tanh(p.beta * (z - p.mu) ** 2)
@@ -145,6 +156,47 @@ def build_phase2_params(config: dict, level: str, H: float) -> Phase2Params:
         ),
         Q0=float(config["Q_0"]),
     )
+
+
+def build_tier2_params(config: dict, level: str, H: float) -> Phase2Params:
+    """Build Phase2Params for Tier 2 (ESTAR kappa from tier2 config, CIR drives vol)."""
+    t2 = config["tier2"]
+    kappa0 = float(t2["kappa0"])
+    delta_kappa = float(t2["delta_kappa"])
+    gamma_k = float(t2["gamma"])
+    mu = float(config["phase2"]["spread_params"]["mu"])
+
+    return Phase2Params(
+        sigma_min=0.0,
+        delta_sigma=0.0,
+        beta=1.0,
+        kappa0=kappa0,
+        delta_kappa=delta_kappa,
+        gamma_k=gamma_k,
+        mu=mu,
+        T=float(config["T"]),
+        K=int(config["K"]),
+        alpha=float(config["alpha"]),
+        phi=float(config["phi"]),
+        eta=float(config["eta"]),
+        c=float(config.get("c", 0.0)),
+        v_bar=float(config["v_bar"]),
+        Q0=float(config["Q_0"]),
+    )
+
+
+def dtype_from_name(name: str) -> np.dtype:
+    """Convert dtype name string to numpy dtype."""
+    if name.lower() == "float32":
+        return np.dtype(np.float32)
+    if name.lower() == "float64":
+        return np.dtype(np.float64)
+    raise ValueError(f"Unsupported feature_dtype '{name}'. Use float32 or float64.")
+
+
+def dtype_tag(dtype: np.dtype) -> str:
+    """Short tag for dtype in filenames."""
+    return "fp32" if dtype == np.dtype(np.float32) else "fp64"
 
 
 def simulate_spread_paths_exact(
@@ -294,7 +346,7 @@ def compute_windowed_logsig_pool(
     At k=0 the log-signature is zero (single-point path).
 
     Args:
-        paths_aug: Time-augmented paths, shape (M, K+1, 2).
+        paths_aug: Time-augmented paths, shape (M, K+1, d) with d >= 2.
         m_max: Log-signature truncation level.
         window_steps: Window width in discrete steps.
         method: iisignature preparation method.
@@ -304,10 +356,8 @@ def compute_windowed_logsig_pool(
     """
     M, K_plus_1, d = paths_aug.shape
     K = K_plus_1 - 1
-    if d != 2:
-        raise ValueError(f"Expected path dimension d=2, got d={d}")
-    if m_max not in LOGSIG_DIMS:
-        raise ValueError(f"Unsupported m_max={m_max}. Supported: {sorted(LOGSIG_DIMS)}")
+    if d < 2:
+        raise ValueError(f"Expected path dimension d >= 2, got d={d}")
     if window_steps <= 0:
         raise ValueError(f"window_steps must be positive, got {window_steps}")
     if window_steps > K:
@@ -484,3 +534,159 @@ def save_npy(path: str, arr: np.ndarray) -> None:
 def build_time_augmented_path(paths: torch.Tensor, T: float, K: int) -> torch.Tensor:
     """Build (t, X_t) augmented path for logsignature computation."""
     return time_augment(paths, T, K)
+
+
+# ---------------------------------------------------------------------------
+# Tier 2: CIR stochastic volatility + ESTAR mean-reversion
+# ---------------------------------------------------------------------------
+
+def build_cir_params(config: dict) -> CIRParams:
+    """Parse CIR parameters from the tier2 config section."""
+    t2 = config["tier2"]
+    return CIRParams(
+        alpha_cir=float(t2["alpha_cir"]),
+        theta=float(t2["theta"]),
+        xi=float(t2["xi"]),
+        V0=float(t2["V0"]),
+    )
+
+
+def simulate_cir_exact(
+    M: int,
+    K: int,
+    T: float,
+    cir_params: CIRParams,
+    seed: int,
+) -> torch.Tensor:
+    """Exact CIR via non-central chi-squared.  Returns float64 [M, K+1]."""
+    dt = T / K
+    alpha = cir_params.alpha_cir
+    theta = cir_params.theta
+    xi = cir_params.xi
+    V0 = cir_params.V0
+
+    if xi > 0:
+        feller_lhs = 2.0 * alpha * theta
+        feller_rhs = xi * xi
+        if feller_lhs <= feller_rhs:
+            raise ValueError(
+                f"Feller condition violated: 2*alpha*theta={feller_lhs:.4f} "
+                f"<= xi^2={feller_rhs:.4f}. CIR variance may hit zero."
+            )
+
+    rng = np.random.default_rng(seed)
+    V = np.zeros((M, K + 1), dtype=np.float64)
+    V[:, 0] = V0
+
+    exp_adt = math.exp(-alpha * dt)
+    if xi > 0:
+        c_bar = xi * xi * (1.0 - exp_adt) / (4.0 * alpha)
+        d_free = 4.0 * alpha * theta / (xi * xi)
+    else:
+        c_bar = 0.0
+        d_free = 0.0
+
+    for k in range(K):
+        v_k = V[:, k]
+        if xi > 0:
+            lam = v_k * exp_adt / c_bar
+            V[:, k + 1] = c_bar * rng.noncentral_chisquare(d_free, lam)
+        else:
+            V[:, k + 1] = theta + (v_k - theta) * exp_adt
+
+    return torch.from_numpy(V)
+
+
+def simulate_tier2_spread_paths(
+    *,
+    H: float,
+    M: int,
+    params: Phase2Params,
+    cir_params: CIRParams,
+    seed: int,
+    seed_cir_offset: int = 10000,
+    fbm_method: str = "davies-harte",
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Tier 2: dZ = -kappa(Z)(Z-mu)dt + sqrt(V)dB^H.
+
+    Returns (B_H, Z, V) as float32 [M, K+1].  Euler integrator
+    (Milstein correction vanishes: dsigma/dz = 0).
+    """
+    B_H = simulate_fbm(
+        H=H,
+        T=params.T,
+        K=params.K,
+        M=M,
+        device=torch.device("cpu"),
+        seed=seed,
+        method=fbm_method,
+    )
+    dB = (B_H[:, 1:] - B_H[:, :-1]).to(torch.float64)
+    dt = params.T / params.K
+
+    V = simulate_cir_exact(M, params.K, params.T, cir_params, seed=seed + seed_cir_offset)
+
+    Z = torch.zeros((M, params.K + 1), dtype=torch.float64)
+    Z[:, 0] = params.mu
+
+    for k in range(params.K):
+        z_k = Z[:, k]
+        v_k = V[:, k]
+        kap_k = kappa_state(z_k, params)
+        drift = -kap_k * (z_k - params.mu) * dt
+        sqrt_v = torch.sqrt(torch.clamp(v_k, min=0.0))
+        diff = sqrt_v * dB[:, k]
+        Z[:, k + 1] = z_k + drift + diff
+
+    B_H32 = B_H.to(torch.float32)
+    Z32 = Z.to(torch.float32)
+    V32 = V.to(torch.float32)
+    if not torch.isfinite(B_H32).all():
+        raise FloatingPointError("Non-finite values in B_H paths.")
+    if not torch.isfinite(Z32).all():
+        raise FloatingPointError("Non-finite values in Tier 2 Z paths.")
+    if not torch.isfinite(V32).all():
+        raise FloatingPointError("Non-finite values in CIR V paths.")
+    return B_H32, Z32, V32
+
+
+def build_time_augmented_path_3d(
+    Z: torch.Tensor,
+    V: torch.Tensor,
+    T: float,
+    K: int,
+) -> torch.Tensor:
+    """(t, Z_t, V_t) augmented path [M, K+1, 3] for oracle log-signatures."""
+    M = Z.shape[0]
+    device = Z.device
+    times = torch.linspace(0, T, K + 1, device=device).unsqueeze(0).expand(M, -1)
+    return torch.stack([times, Z, V], dim=-1)
+
+
+def compute_logsig_pool_nd(
+    paths_aug: torch.Tensor,
+    m_max: int,
+    method: str = "O",
+) -> torch.Tensor:
+    """Prefix log-signatures for d-dimensional paths (d >= 2) via logsigjoin."""
+    M, K_plus_1, d = paths_aug.shape
+    if d < 2:
+        raise ValueError(f"Path dimension must be >= 2, got d={d}")
+
+    if not hasattr(iisignature, "logsigjoin"):
+        return compute_logsignatures(paths_aug, m_max).to(
+            dtype=torch.float32, device=torch.device("cpu"),
+        )
+
+    paths_np = paths_aug.detach().cpu().numpy().astype(np.float64, copy=False)
+    s = iisignature.prepare(d, m_max, method)
+    dim = iisignature.logsiglength(d, m_max)
+    logsigs = np.zeros((M, K_plus_1, dim), dtype=np.float64)
+    ZZ = np.zeros((M, dim), dtype=np.float64)
+
+    for k in range(K_plus_1 - 1):
+        dX = paths_np[:, k + 1, :] - paths_np[:, k, :]
+        ZZ = iisignature.logsigjoin(ZZ, dX, s).astype(np.float64, copy=False)
+        logsigs[:, k + 1, :] = ZZ
+
+    return torch.from_numpy(logsigs.astype(np.float32, copy=False))
