@@ -4,14 +4,14 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=22
-#SBATCH --mem=128G
+#SBATCH --mem=48G
 #SBATCH --time=04:00:00
 #SBATCH --output=results/slurm/h_estimator_workers_%j.out
 #SBATCH --error=results/slurm/h_estimator_workers_%j.err
 
 # Phase 1: Run H-estimator workers for all H values.
 # Each worker simulates M paths for one H, computes all features.
-# Single-threaded workers (~1-2 GB each); 20 concurrent.
+# Single-threaded workers (~1.5 GB each); 20 concurrent → ~30 GB peak.
 
 set -euo pipefail
 
