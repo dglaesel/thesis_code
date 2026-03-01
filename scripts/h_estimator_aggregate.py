@@ -88,7 +88,7 @@ def pool_data(records, tier_prefix):
 def pool_classical(records, tier_prefix):
     """Stack classical estimator results across all H."""
     out = {}
-    for est in ["dfa", "rs", "variogram", "gph"]:
+    for est in ["dfa", "rs", "variogram", "gph", "whittle"]:
         parts, h_parts = [], []
         for r in records:
             key = f"{tier_prefix}_classical_{est}"
@@ -393,7 +393,7 @@ def ratio_analysis(records):
 # ---------------------------------------------------------------------------
 def classical_comparison(records):
     """Summary of classical estimators per H."""
-    estimators = ["dfa", "rs", "variogram", "gph"]
+    estimators = ["dfa", "rs", "variogram", "gph", "whittle"]
     results = {}
     for tier in ["t1", "t2"]:
         tier_label = "tier1" if tier == "t1" else "tier2"
@@ -545,7 +545,8 @@ def plot_classical_vs_signature(classical, ratio_data, outdir, tier_label):
     # Classical
     if tkey in classical:
         for est, color in [("dfa", "#3498DB"), ("rs", "#9B59B6"),
-                           ("variogram", "#E67E22"), ("gph", "#1ABC9C")]:
+                           ("variogram", "#E67E22"), ("gph", "#1ABC9C"),
+                           ("whittle", "#2C3E50")]:
             H_arr, hat_arr = [], []
             for hstr, rd in sorted(classical[tkey]["per_h"].items()):
                 key = f"{est}_mean"

@@ -359,13 +359,48 @@ def gph_estimate(x, bandwidth=None):
     return beta[1] + 0.5
 
 
+def whittle_estimate(x, bandwidth=None):
+    """Exact local Whittle estimator → H = d + 0.5.
+
+    Minimises the Whittle likelihood over the first *m* Fourier
+    frequencies.  Uses the *spread increments* (like the other classical
+    estimators) so the input ``x`` is ``dZ``, not the level.
+    """
+    from scipy.optimize import minimize_scalar
+
+    N = len(x)
+    if bandwidth is None:
+        bandwidth = int(N ** 0.65)
+
+    # Periodogram of the increment series
+    x_dm = x - np.mean(x)
+    fft_vals = np.fft.rfft(x_dm)
+    periodogram = (np.abs(fft_vals) ** 2 / N)[1:]  # drop zero-freq
+
+    m = min(bandwidth, len(periodogram))
+    lam = 2 * np.pi * np.arange(1, m + 1) / N
+    I_j = periodogram[:m]
+
+    if np.any(I_j <= 0):
+        I_j = np.maximum(I_j, 1e-30)
+
+    def whittle_obj(d):
+        weights = lam ** (2 * d)
+        return np.log(np.mean(weights * I_j)) - 2 * d * np.mean(np.log(lam))
+
+    result = minimize_scalar(whittle_obj, bounds=(-0.49, 0.49), method="bounded")
+    H = result.x + 0.5
+    return float(np.clip(H, 0.01, 0.99))
+
+
 def classical_h_estimates(Z_sub):
     """Run all classical estimators on subsample. Returns dict of (n_sub,) arrays."""
     M_sub = Z_sub.shape[0]
     dZ = np.diff(Z_sub, axis=1)
     results = {}
     for name, func in [("dfa", dfa_estimate), ("rs", rs_estimate),
-                        ("variogram", variogram_estimate), ("gph", gph_estimate)]:
+                        ("variogram", variogram_estimate), ("gph", gph_estimate),
+                        ("whittle", whittle_estimate)]:
         vals = np.zeros(M_sub, dtype=np.float32)
         for m in range(M_sub):
             vals[m] = func(dZ[m])
@@ -449,6 +484,7 @@ def run_single_h(H, M, outdir, seed_fbm=200, seed_cir=300):
         "t1_classical_rs": t1_classical["rs"],
         "t1_classical_variogram": t1_classical["variogram"],
         "t1_classical_gph": t1_classical["gph"],
+        "t1_classical_whittle": t1_classical["whittle"],
         # Tier 2
         "t2_scalar": t2_scalar,
         "t2_multiscale": t2_multi,
@@ -456,6 +492,7 @@ def run_single_h(H, M, outdir, seed_fbm=200, seed_cir=300):
         "t2_classical_rs": t2_classical["rs"],
         "t2_classical_variogram": t2_classical["variogram"],
         "t2_classical_gph": t2_classical["gph"],
+        "t2_classical_whittle": t2_classical["whittle"],
         # Subsample indices (for traceability)
         "classical_idx": idx_sub.astype(np.int32),
     }
