@@ -11,12 +11,13 @@ set -euo pipefail
 if [ -n "${1:-}" ]; then
   RUN="$1"
 else
-  # Auto-detect: find most recent tier_T2 directory
-  RUN=$(find results/phase2/runs -maxdepth 2 -name 'tier_T2' -type d 2>/dev/null \
-    | sed 's|results/phase2/runs/||; s|/tier_T2||' \
-    | sort -r | head -1)
+  # Auto-detect: check runs first, then features (precompute creates features before training)
+  RUN=$(find results/phase2/runs results/phase2/features -maxdepth 2 -name 'tier_T2' -type d 2>/dev/null \
+    | sed 's|results/phase2/[^/]*/||; s|/tier_T2||' \
+    | sort -u -r | head -1)
   if [ -z "$RUN" ]; then
-    echo "No Tier 2 results found. Pass RUN_ID as argument."
+    echo "No Tier 2 results found. Pass RUN_ID as argument, e.g.:"
+    echo "  bash scripts/slurm/check_tier2.sh 20260301_141024"
     exit 1
   fi
 fi
