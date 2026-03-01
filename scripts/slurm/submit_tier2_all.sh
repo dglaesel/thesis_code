@@ -25,10 +25,10 @@ echo ""
 echo " Train jobs (all depend on precompute, share RUN_ID):"
 echo "   1. alin all N        — 100 tasks,  4h walltime"
 echo "   2. adnn N=1,2        —  50 tasks,  8h walltime"
-echo "   3. adnn N=3          —  25 tasks, 16h walltime"
-echo "   4. adnn N=4          —  25 tasks, 30h walltime"
+echo "   3. adnn N=3 × 5H     —   5 tasks, 10h walltime each"
+echo "   4. adnn N=4 × 5H     —   5 tasks, 18h walltime each"
 echo ""
-echo " Filtration (independent, 1500 epochs):"
+echo " Filtration (precompute 4h + train 16h, per K):"
 echo "   K=500, K=1000, K=2000"
 echo ""
 
@@ -63,33 +63,47 @@ DNN12_JOB=$(
 )
 echo "[submit] Train dnn N≤2: job ${DNN12_JOB} (depends on ${PRE_JOB})"
 
-DNN3_JOB=$(
-  sbatch --parsable \
-    --dependency=afterok:${PRE_JOB} \
-    --export=ALL,RUN_ID="${RUN_ID}" \
-    scripts/slurm/phase2_tier2_train_dnn_n3.sbatch
-)
-echo "[submit] Train dnn N=3: job ${DNN3_JOB} (depends on ${PRE_JOB})"
+H_VALUES=(0.125 0.25 0.375 0.5 0.75)
 
-DNN4_JOB=$(
-  sbatch --parsable \
-    --dependency=afterok:${PRE_JOB} \
-    --export=ALL,RUN_ID="${RUN_ID}" \
-    scripts/slurm/phase2_tier2_train_dnn_n4.sbatch
-)
-echo "[submit] Train dnn N=4: job ${DNN4_JOB} (depends on ${PRE_JOB})"
+for H in "${H_VALUES[@]}"; do
+  DNN3_JOB=$(
+    sbatch --parsable \
+      --dependency=afterok:${PRE_JOB} \
+      --export=ALL,RUN_ID="${RUN_ID}",H="${H}" \
+      scripts/slurm/phase2_tier2_train_dnn_n3_perH.sbatch
+  )
+  echo "[submit] Train dnn N=3 H=${H}: job ${DNN3_JOB} (depends on ${PRE_JOB})"
+done
+
+for H in "${H_VALUES[@]}"; do
+  DNN4_JOB=$(
+    sbatch --parsable \
+      --dependency=afterok:${PRE_JOB} \
+      --export=ALL,RUN_ID="${RUN_ID}",H="${H}" \
+      scripts/slurm/phase2_tier2_train_dnn_n4_perH.sbatch
+  )
+  echo "[submit] Train dnn N=4 H=${H}: job ${DNN4_JOB} (depends on ${PRE_JOB})"
+done
 
 # ---------------------------------------------------------------
-# Stage 3: Filtration (independent, one per K value)
+# Stage 3: Filtration (precompute → train, per K value)
 # ---------------------------------------------------------------
 for FILT_K in 500 1000 2000; do
-  FILT_JOB=$(
+  FPRE_JOB=$(
     sbatch --parsable \
       --export=ALL,RUN_ID="${RUN_ID}",FILT_K="${FILT_K}" \
-      scripts/slurm/phase2_filtration.sbatch
+      scripts/slurm/phase2_filtration_precompute.sbatch
   )
-  echo "[submit] Filtration K=${FILT_K}: job ${FILT_JOB} (independent)"
+  echo "[submit] Filt K=${FILT_K} pre:   job ${FPRE_JOB} (independent)"
+
+  FTRN_JOB=$(
+    sbatch --parsable \
+      --dependency=afterok:${FPRE_JOB} \
+      --export=ALL,RUN_ID="${RUN_ID}",FILT_K="${FILT_K}" \
+      scripts/slurm/phase2_filtration_train.sbatch
+  )
+  echo "[submit] Filt K=${FILT_K} train: job ${FTRN_JOB} (depends on ${FPRE_JOB})"
 done
 
 echo ""
-echo "[submit] 8 jobs submitted. Monitor with: squeue -u \$USER"
+echo "[submit] 19 jobs submitted. Monitor with: squeue -u \$USER"

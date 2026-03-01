@@ -51,7 +51,7 @@ fi
 
 mkdir -p results/slurm
 
-# --- Submit 4 train jobs (no dependency, precompute already done) ---
+# --- Submit train jobs (no dependency, precompute already done) ---
 ALIN_JOB=$(
   sbatch --parsable \
     --export=ALL,RUN_ID="${RUN_ID}" \
@@ -66,42 +66,44 @@ DNN12_JOB=$(
 )
 echo "[submit] Train dnn N≤2: job ${DNN12_JOB}"
 
-DNN3_JOB=$(
-  sbatch --parsable \
-    --export=ALL,RUN_ID="${RUN_ID}" \
-    scripts/slurm/phase2_tier2_train_dnn_n3.sbatch
-)
-echo "[submit] Train dnn N=3: job ${DNN3_JOB}"
+H_VALUES=(0.125 0.25 0.375 0.5 0.75)
 
-DNN4_JOB=$(
-  sbatch --parsable \
-    --export=ALL,RUN_ID="${RUN_ID}" \
-    scripts/slurm/phase2_tier2_train_dnn_n4.sbatch
-)
-echo "[submit] Train dnn N=4: job ${DNN4_JOB}"
+for H in "${H_VALUES[@]}"; do
+  JOB=$(
+    sbatch --parsable \
+      --export=ALL,RUN_ID="${RUN_ID}",H="${H}" \
+      scripts/slurm/phase2_tier2_train_dnn_n3_perH.sbatch
+  )
+  echo "[submit] Train dnn N=3 H=${H}: job ${JOB}"
+done
 
-# --- Submit 3 filtration jobs (independent) ---
-FILT500_JOB=$(
-  sbatch --parsable \
-    --export=ALL,RUN_ID="${RUN_ID}",FILT_K=500 \
-    scripts/slurm/phase2_filtration.sbatch
-)
-echo "[submit] Filtration K=500:  job ${FILT500_JOB}"
+for H in "${H_VALUES[@]}"; do
+  JOB=$(
+    sbatch --parsable \
+      --export=ALL,RUN_ID="${RUN_ID}",H="${H}" \
+      scripts/slurm/phase2_tier2_train_dnn_n4_perH.sbatch
+  )
+  echo "[submit] Train dnn N=4 H=${H}: job ${JOB}"
+done
 
-FILT1000_JOB=$(
-  sbatch --parsable \
-    --export=ALL,RUN_ID="${RUN_ID}",FILT_K=1000 \
-    scripts/slurm/phase2_filtration.sbatch
-)
-echo "[submit] Filtration K=1000: job ${FILT1000_JOB}"
+# --- Submit 6 filtration jobs (precompute → train per K) ---
+for FILT_K in 500 1000 2000; do
+  FPRE_JOB=$(
+    sbatch --parsable \
+      --export=ALL,RUN_ID="${RUN_ID}",FILT_K="${FILT_K}" \
+      scripts/slurm/phase2_filtration_precompute.sbatch
+  )
+  echo "[submit] Filt K=${FILT_K} pre:   job ${FPRE_JOB}"
 
-FILT2000_JOB=$(
-  sbatch --parsable \
-    --export=ALL,RUN_ID="${RUN_ID}",FILT_K=2000 \
-    scripts/slurm/phase2_filtration.sbatch
-)
-echo "[submit] Filtration K=2000: job ${FILT2000_JOB}"
+  FTRN_JOB=$(
+    sbatch --parsable \
+      --dependency=afterok:${FPRE_JOB} \
+      --export=ALL,RUN_ID="${RUN_ID}",FILT_K="${FILT_K}" \
+      scripts/slurm/phase2_filtration_train.sbatch
+  )
+  echo "[submit] Filt K=${FILT_K} train: job ${FTRN_JOB} (depends on ${FPRE_JOB})"
+done
 
 echo ""
-echo "[submit] 7 jobs submitted. Monitor with: squeue -u \$USER"
+echo "[submit] 18 jobs submitted. Monitor with: squeue -u \$USER"
 echo "[submit] Check status:  bash scripts/slurm/check_tier2.sh ${RUN_ID}"
