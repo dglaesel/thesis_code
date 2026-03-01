@@ -17,6 +17,12 @@ import yaml
 _project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, _project_root)
 
+from src.repro_manifest import (
+    append_manifest_line,
+    get_code_version_id,
+    get_python_version,
+    utc_now_iso,
+)
 from src.phase2_core import (
     LOGSIG_DIMS_3D,
     Phase2Params,

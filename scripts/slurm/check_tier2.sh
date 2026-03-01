@@ -5,7 +5,7 @@
 #
 # If RUN_ID not provided, auto-detects from results/phase2/runs/
 
-set -euo pipefail
+set -uo pipefail
 
 # --- Detect or accept RUN_ID ---
 if [ -n "${1:-}" ]; then
