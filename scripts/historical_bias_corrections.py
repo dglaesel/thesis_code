@@ -291,7 +291,7 @@ def calibrate_cir_mle_multistart(
         "xi": round(float(xi), 4),
         "V0": round(float(V[0]), 6),
         "loglik": round(float(-best_val), 2),
-        "feller_satisfied": feller_ok,
+        "feller_satisfied": bool(feller_ok),
         "method": "mle_multistart",
     }
 
@@ -622,7 +622,7 @@ def kss_test(
     return {
         "t_stat": round(t_stat, 4),
         "critical_values": critical_values,
-        "reject_5pct": t_stat < critical_values["5pct"],
+        "reject_5pct": bool(t_stat < critical_values["5pct"]),
         "n_obs": n_eff,
         "max_lag": max_lag,
     }
@@ -665,7 +665,7 @@ def determine_nonlinearity(
     return {
         "terasvirta": terasvirta,
         "kss": kss,
-        "estar_supported": estar_supported,
-        "mean_reverting": mean_reverting,
+        "estar_supported": bool(estar_supported),
+        "mean_reverting": bool(mean_reverting),
         "recommendation": recommendation,
     }

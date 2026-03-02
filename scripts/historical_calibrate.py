@@ -571,7 +571,7 @@ def calibrate_pair(
             "alpha_cir_uncorrected": round(alpha_cir_uncorrected, 4),
             "alpha_cir_method": alpha_cir_method,
             "cir_loglik": round(cir_loglik, 2) if cir_loglik is not None else None,
-            "feller_satisfied": feller_satisfied,
+            "feller_satisfied": bool(feller_satisfied),
             "theta_cir": round(cir["theta"], 6),
             "xi_cir": round(cir["xi"], 4),
             "V0_cir": round(cir["V0"], 8),

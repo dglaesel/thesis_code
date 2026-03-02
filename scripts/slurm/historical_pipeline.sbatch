@@ -62,6 +62,11 @@ echo ""
 
 mkdir -p "${OUT_DIR}" results/slurm
 
+# --- Remove stale tar files from previous (pre-bias-correction) runs ---
+rm -f "${OUT_DIR}/historical_results_20260302_023428.tar.gz" \
+      "${OUT_DIR}/historical_results_20260302_101358.tar.gz" \
+      2>/dev/null || true
+
 # --- Verify input data exists ---
 MISSING=0
 for PAIR in petroleum; do
