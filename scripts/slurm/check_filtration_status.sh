@@ -1,12 +1,14 @@
 #!/bin/bash
-# Check filtration experiment status: what precompute/train tasks completed vs missing.
+# Check filtration experiment status with full file integrity verification.
+#
+# For each (K, seed, variant) checks ALL expected files exist with non-zero size.
 #
 # Usage (from project root):
 #   bash scripts/slurm/check_filtration_status.sh [RUN_ID]
 
 set -euo pipefail
 
-# --- Accept RUN_ID from argument, env var, or auto-detect ---
+# --- Accept RUN_ID ---
 if [ -n "${1:-}" ]; then
   RUN_ID="$1"
 elif [ -z "${RUN_ID:-}" ]; then
@@ -30,8 +32,41 @@ SEED_LIST="0 1 2 3 4"
 LEVEL="L1"
 H="0p25"
 
+# --- Expected files in a complete feature directory ---
+EXPECTED_FILES=(
+  "pool_logsig_N4_fp32.npy"
+  "pool_Z_fp32.npy"
+  "pool_V_fp32.npy"
+  "train_idx.npy"
+  "test_idx.npy"
+  "norm_stats_prefix_N4.npz"
+  "pool_logsig_N4_w5_fp32.npy"
+  "pool_logsig_N4_w20_fp32.npy"
+  "pool_logsig_N4_w50_fp32.npy"
+  "norm_stats_w5_N4.npz"
+  "norm_stats_w20_N4.npz"
+  "norm_stats_w50_N4.npz"
+  "windows_meta.json"
+)
+
+check_feature_dir() {
+  local DIR="$1"
+  if [ ! -d "${DIR}" ]; then
+    echo "missing_dir"
+    return
+  fi
+  for F in "${EXPECTED_FILES[@]}"; do
+    if [ ! -s "${DIR}/${F}" ]; then
+      echo "missing:${F}"
+      return
+    fi
+  done
+  echo "ok"
+}
+
 echo "============================================"
 echo " Filtration Status — RUN_ID: ${RUN_ID}"
+echo " Full integrity check (${#EXPECTED_FILES[@]} files per dir)"
 echo "============================================"
 echo ""
 
@@ -65,25 +100,27 @@ for K in ${K_LIST}; do
     # --- Standard precompute (d=2) ---
     STD_DIR="${FEAT_BASE}/${FILT_RUN}/tier_T2/level_${LEVEL}/H_${H}/seed_${SEED}/integrator_exact"
     TOTAL_PRE=$((TOTAL_PRE + 1))
-    if [ -f "${STD_DIR}/pool_logsig_N4_fp32.npy" ]; then
+    STATUS=$(check_feature_dir "${STD_DIR}")
+    if [ "${STATUS}" = "ok" ]; then
       STD_OK=$((STD_OK + 1))
       DONE_PRE=$((DONE_PRE + 1))
     else
       STD_MISS=$((STD_MISS + 1))
       FAIL_PRE=$((FAIL_PRE + 1))
-      MISSING_PRE_STD+=("K=${K} seed=${SEED}")
+      MISSING_PRE_STD+=("K=${K} seed=${SEED} (${STATUS})")
     fi
 
     # --- Oracle precompute (d=3) ---
     ORA_DIR="${FEAT_BASE}/${FILT_RUN}/tier_T2/level_${LEVEL}/H_${H}/seed_${SEED}/integrator_exact_oracle"
     TOTAL_PRE=$((TOTAL_PRE + 1))
-    if [ -f "${ORA_DIR}/pool_logsig_N4_fp32.npy" ]; then
+    STATUS=$(check_feature_dir "${ORA_DIR}")
+    if [ "${STATUS}" = "ok" ]; then
       ORA_OK=$((ORA_OK + 1))
       DONE_PRE=$((DONE_PRE + 1))
     else
       ORA_MISS=$((ORA_MISS + 1))
       FAIL_PRE=$((FAIL_PRE + 1))
-      MISSING_PRE_ORA+=("K=${K} seed=${SEED}")
+      MISSING_PRE_ORA+=("K=${K} seed=${SEED} (${STATUS})")
     fi
 
     # --- Standard training ---
@@ -111,39 +148,42 @@ for K in ${K_LIST}; do
     fi
   done
 
-  echo "  Precompute standard (d=2): ${STD_OK}/5 done, ${STD_MISS} missing"
-  echo "  Precompute oracle   (d=3): ${ORA_OK}/5 done, ${ORA_MISS} missing"
-  echo "  Training   standard:       ${TRN_STD_OK}/5 done, ${TRN_STD_MISS} missing"
-  echo "  Training   oracle:         ${TRN_ORA_OK}/5 done, ${TRN_ORA_MISS} missing"
+  echo "  Precompute standard (d=2): ${STD_OK}/5 complete, ${STD_MISS} incomplete"
+  echo "  Precompute oracle   (d=3): ${ORA_OK}/5 complete, ${ORA_MISS} incomplete"
+  echo "  Training   standard:       ${TRN_STD_OK}/5 complete, ${TRN_STD_MISS} missing"
+  echo "  Training   oracle:         ${TRN_ORA_OK}/5 complete, ${TRN_ORA_MISS} missing"
   echo ""
 done
 
 echo "============================================"
 echo " TOTALS"
 echo "============================================"
-echo "  Precompute: ${DONE_PRE}/${TOTAL_PRE} done (${FAIL_PRE} missing)"
-echo "  Training:   ${DONE_TRN}/${TOTAL_TRN} done (${FAIL_TRN} missing)"
+echo "  Precompute: ${DONE_PRE}/${TOTAL_PRE} complete (${FAIL_PRE} incomplete)"
+echo "  Training:   ${DONE_TRN}/${TOTAL_TRN} complete (${FAIL_TRN} missing)"
 echo ""
 
 if [ ${#MISSING_PRE_STD[@]} -gt 0 ]; then
-  echo "  Missing precompute STANDARD:"
+  echo "  Incomplete precompute STANDARD:"
   for item in "${MISSING_PRE_STD[@]}"; do echo "    ${item}"; done
+  echo ""
 fi
 if [ ${#MISSING_PRE_ORA[@]} -gt 0 ]; then
-  echo "  Missing precompute ORACLE:"
+  echo "  Incomplete precompute ORACLE:"
   for item in "${MISSING_PRE_ORA[@]}"; do echo "    ${item}"; done
+  echo ""
 fi
 if [ ${#MISSING_TRN_STD[@]} -gt 0 ]; then
   echo "  Missing training STANDARD:"
   for item in "${MISSING_TRN_STD[@]}"; do echo "    ${item}"; done
+  echo ""
 fi
 if [ ${#MISSING_TRN_ORA[@]} -gt 0 ]; then
   echo "  Missing training ORACLE:"
   for item in "${MISSING_TRN_ORA[@]}"; do echo "    ${item}"; done
+  echo ""
 fi
 
 # --- Disk usage ---
-echo ""
 echo "============================================"
 echo " Disk usage"
 echo "============================================"
