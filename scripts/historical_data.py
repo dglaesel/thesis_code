@@ -89,7 +89,10 @@ def construct_spread(
     p2: np.ndarray,
     window: int | None = None,
 ) -> tuple[np.ndarray, float, float]:
-    """Construct cointegrated spread via Engle-Granger.
+    """Construct cointegrated log-price spread via Engle-Granger.
+
+    Spread: Z_t = log(P1_t) - beta * log(P2_t)
+    where beta is OLS hedge ratio from regressing log(P1) on log(P2).
 
     Returns (spread, hedge_ratio, coint_pvalue).
     """
@@ -97,14 +100,17 @@ def construct_spread(
     from statsmodels.regression.linear_model import OLS
     from statsmodels.tools import add_constant
 
-    # Engle-Granger step 1: regress p1 on p2
-    X = add_constant(p2)
-    model = OLS(p1, X).fit()
-    hedge_ratio = float(model.params[1])
-    spread = p1 - hedge_ratio * p2
+    lp1 = np.log(p1)
+    lp2 = np.log(p2)
 
-    # Engle-Granger step 2: cointegration test
-    _, pvalue, _ = coint(p1, p2)
+    # Engle-Granger step 1: OLS on log prices
+    X = add_constant(lp2)
+    model = OLS(lp1, X).fit()
+    hedge_ratio = float(model.params[1])
+    spread = lp1 - hedge_ratio * lp2
+
+    # Engle-Granger step 2: ADF cointegration test on log prices
+    _, pvalue, _ = coint(lp1, lp2)
 
     return spread, hedge_ratio, float(pvalue)
 

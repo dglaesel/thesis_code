@@ -36,13 +36,16 @@ echo "============================================"
 
 mkdir -p results/slurm
 
-# --- K=500: std=5 parallel, oracle=4 parallel, 96G ---
+# --- K=500: std=5 parallel, oracle=2 parallel, 120G ---
+# Measured: oracle K=500 uses ~23 GB/task. 4@96G OOM'd (92.63/96).
+# Safe: 2 parallel @ 120G → ~46 GB + 74 GB headroom.
 PRE500=$(
   sbatch --parsable \
-    --export=ALL,RUN_ID="${RUN_ID}",FILT_K=500,MAX_PARALLEL_STD=5,MAX_PARALLEL_ORA=4 \
+    --mem=120G \
+    --export=ALL,RUN_ID="${RUN_ID}",FILT_K=500,MAX_PARALLEL_STD=5,MAX_PARALLEL_ORA=2 \
     scripts/slurm/phase2_filtration_precompute.sbatch
 )
-echo "[submit] Filt K=500  pre:   job ${PRE500} (std=5, ora=4, 96G)"
+echo "[submit] Filt K=500  pre:   job ${PRE500} (std=5, ora=2, 120G)"
 
 TRN500=$(
   sbatch --parsable \
@@ -52,14 +55,17 @@ TRN500=$(
 )
 echo "[submit] Filt K=500  train: job ${TRN500} (depends on ${PRE500})"
 
-# --- K=1000: std=5 parallel, oracle=2 parallel, 96G ---
+# --- K=1000: std=5 parallel, oracle=1 sequential, 120G ---
+# Oracle K=1000 ~35-40 GB/task. 2@96G likely OOM.
+# Safe: 1 sequential @ 120G.
 PRE1000=$(
   sbatch --parsable \
+    --mem=120G \
     --time=06:00:00 \
-    --export=ALL,RUN_ID="${RUN_ID}",FILT_K=1000,MAX_PARALLEL_STD=5,MAX_PARALLEL_ORA=2 \
+    --export=ALL,RUN_ID="${RUN_ID}",FILT_K=1000,MAX_PARALLEL_STD=5,MAX_PARALLEL_ORA=1 \
     scripts/slurm/phase2_filtration_precompute.sbatch
 )
-echo "[submit] Filt K=1000 pre:   job ${PRE1000} (std=5, ora=2, 96G)"
+echo "[submit] Filt K=1000 pre:   job ${PRE1000} (std=5, ora=1, 120G)"
 
 TRN1000=$(
   sbatch --parsable \
@@ -69,14 +75,16 @@ TRN1000=$(
 )
 echo "[submit] Filt K=1000 train: job ${TRN1000} (depends on ${PRE1000})"
 
-# --- K=1500: std=5 parallel, oracle=1 sequential, 96G ---
+# --- K=1500: std=5 parallel, oracle=1 sequential, 120G ---
+# Oracle K=1500 ~50-55 GB/task. Must be sequential.
 PRE1500=$(
   sbatch --parsable \
+    --mem=120G \
     --time=08:00:00 \
     --export=ALL,RUN_ID="${RUN_ID}",FILT_K=1500,MAX_PARALLEL_STD=5,MAX_PARALLEL_ORA=1 \
     scripts/slurm/phase2_filtration_precompute.sbatch
 )
-echo "[submit] Filt K=1500 pre:   job ${PRE1500} (std=5, ora=1 sequential, 96G)"
+echo "[submit] Filt K=1500 pre:   job ${PRE1500} (std=5, ora=1 sequential, 120G)"
 
 TRN1500=$(
   sbatch --parsable \
