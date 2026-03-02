@@ -67,7 +67,8 @@ for H in "${H_LIST[@]}"; do
           --hidden "${HIDDEN}" \
           --feature-run-id "${FEATURE_RUN_ID}" \
           --device "cpu" \
-          --force
+          --force \
+          --num-epochs 1500
       ) &
       RUNNING=$(( RUNNING + 1 ))
       TOTAL=$(( TOTAL + 1 ))

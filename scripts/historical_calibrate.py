@@ -32,6 +32,15 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from historical_data import estimate_hurst_whittle
+from historical_bias_corrections import (
+    andrews_median_unbiased_rho,
+    kendall_bias_corrected_rho,
+    calibrate_cir_mle_multistart,
+    phillips_yu_jackknife_alpha,
+    kalman_hedge_ratio,
+    kalman_update_incremental,
+    determine_nonlinearity,
+)
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -136,7 +145,7 @@ def estimate_ou_discrete(z_daily: np.ndarray, dt: float = 1.0 / 252):
 
     z_{t+1} = mu*(1-rho) + rho*z_t + eps,  rho = exp(-kappa*dt)
 
-    Returns (kappa, mu, sigma_resid).
+    Returns (kappa, mu, sigma_resid, rho_hat).
     """
     z_lag = z_daily[:-1]
     z_lead = z_daily[1:]
@@ -146,11 +155,12 @@ def estimate_ou_discrete(z_daily: np.ndarray, dt: float = 1.0 / 252):
     c_hat, rho_hat = coefs
 
     # Clip rho to (0, 1) for mean-reverting process
+    rho_raw = float(rho_hat)
     rho_hat = float(np.clip(rho_hat, 1e-6, 1.0 - 1e-6))
     kappa = -math.log(rho_hat) / dt
     mu = c_hat / (1 - rho_hat) if abs(1 - rho_hat) > 1e-10 else float(z_daily.mean())
     sigma_resid = float(np.std(z_lead - c_hat - rho_hat * z_lag))
-    return kappa, mu, sigma_resid
+    return kappa, mu, sigma_resid, rho_raw
 
 
 def calibrate_estar_discrete(
@@ -174,7 +184,7 @@ def calibrate_estar_discrete(
     if mu is None:
         mu = float(z_daily.mean())
     if kappa_eff is None:
-        kappa_eff, mu, _ = estimate_ou_discrete(z_daily, dt)
+        kappa_eff, mu, _, _ = estimate_ou_discrete(z_daily, dt)
 
     z_lag = z_daily[:-1]
     z_lead = z_daily[1:]
@@ -257,8 +267,19 @@ def calibrate_pair(
     lookback_calib: int = 60,
     lookback_hedge: int = 252,
     hedge_update_freq: int = 21,  # ~monthly
+    lookback_kappa: int = 252,
+    lookback_cir: int = 252,
+    structural_update_freq: int = 63,  # ~quarterly
+    use_kalman_hedge: bool = True,
+    kalman_delta: float = 1e-4,
+    kalman_Ve: float = 1e-3,
+    run_estar_tests: bool = True,
 ):
     """Run rolling calibration for one pair.
+
+    Two-tier architecture:
+      - Tier 1 (structural, quarterly, 252-day window): kappa0, CIR alpha
+      - Tier 2 (state variables, daily, 60-day window): mu, V0, H, hedge ratio
 
     All output parameters are in **annualised** units:
       - kappa0, delta_kappa: annual mean-reversion rates
@@ -295,9 +316,50 @@ def calibrate_pair(
     print(f"  Total trading dates: {len(all_dates)}")
     print(f"  Date range: {all_dates[0]} to {all_dates[-1]}")
 
-    # Current hedge ratio state
+    # -----------------------------------------------------------------------
+    # Pre-loop initialisation
+    # -----------------------------------------------------------------------
+
+    # Hedge ratio state (Engle-Granger for validation, Kalman for spread)
     current_beta = None
     last_hedge_update = -999  # force update on first iteration
+
+    # Kalman filter state
+    kalman_beta = None
+    kalman_P = None
+    kalman_initialised = False
+
+    # Structural state (Tier 1: kappa0, CIR alpha — updated quarterly)
+    current_kappa0_structural = None
+    current_rho_corrected = None
+    current_cir_structural = None
+    last_structural_update = -999
+
+    # ESTAR diagnostics (run once on full IS daily spread)
+    estar_diagnostics = None
+    if run_estar_tests:
+        # Build full IS daily spread for ESTAR diagnostics
+        # Use first 252 days as a reasonable initial window
+        is_end = min(lookback_kappa + 252 * 3, len(all_dates))
+        is_dates = all_dates[lookback_calib:is_end]
+        if len(is_dates) > 100:
+            is_mask = df["date"].isin(is_dates) & df["is_day"]
+            is_close = df.loc[is_mask].groupby("date").last()
+            if len(is_close) > 50:
+                p1_is = is_close[f"close_{name_a}"].values
+                p2_is = is_close[f"close_{name_b}"].values
+                # Use a rough hedge ratio for diagnostics
+                from statsmodels.regression.linear_model import OLS as _OLS
+                from statsmodels.tools import add_constant as _add_c
+                _X = _add_c(np.log(p2_is))
+                _model = _OLS(np.log(p1_is), _X).fit()
+                _beta_is = float(_model.params[1])
+                spread_is_daily = np.log(p1_is) - _beta_is * np.log(p2_is)
+                try:
+                    estar_diagnostics = determine_nonlinearity(spread_is_daily)
+                    print(f"  ESTAR diagnostics: {estar_diagnostics['recommendation']}")
+                except Exception as e:
+                    print(f"  ESTAR diagnostics failed: {e}")
 
     calibrations = []
     t_total = time.perf_counter()
@@ -306,7 +368,7 @@ def calibrate_pair(
         cal_date = all_dates[day_idx]
         window_dates = all_dates[day_idx - lookback_calib : day_idx]
 
-        # --- Hedge ratio (monthly update) ---
+        # --- Hedge ratio: Engle-Granger (monthly, for validation) ---
         if day_idx - last_hedge_update >= hedge_update_freq:
             hedge_start = max(0, day_idx - lookback_hedge)
             hedge_dates = all_dates[hedge_start : day_idx]
@@ -314,13 +376,100 @@ def calibrate_pair(
             p1_h = df.loc[hedge_mask, f"close_{name_a}"].values
             p2_h = df.loc[hedge_mask, f"close_{name_b}"].values
             if len(p1_h) > 50:
-                current_beta, coint_p = estimate_hedge_ratio(p1_h, p2_h)
+                eg_beta, coint_p = estimate_hedge_ratio(p1_h, p2_h)
                 last_hedge_update = day_idx
+
+                # Initialise Kalman if needed
+                if use_kalman_hedge and not kalman_initialised:
+                    lp1_init = np.log(p1_h)
+                    lp2_init = np.log(p2_h)
+                    kalman_beta_arr, kalman_P_arr = kalman_hedge_ratio(
+                        lp1_init, lp2_init,
+                        delta=kalman_delta, Ve=kalman_Ve,
+                    )
+                    kalman_beta = float(kalman_beta_arr[-1])
+                    kalman_P = float(kalman_P_arr[-1])
+                    kalman_initialised = True
+
+                if not use_kalman_hedge:
+                    current_beta = eg_beta
+                else:
+                    current_beta = kalman_beta if kalman_initialised else eg_beta
             else:
                 coint_p = 1.0
 
         if current_beta is None:
             continue
+
+        # --- Kalman hedge ratio: incremental update (Area 3) ---
+        if use_kalman_hedge and kalman_initialised:
+            # Update Kalman with today's day-session bars
+            today_mask = (df["date"] == cal_date) & df["is_day"]
+            today_bars = df.loc[today_mask]
+            for _, bar in today_bars.iterrows():
+                lp1_bar = math.log(bar[f"close_{name_a}"])
+                lp2_bar = math.log(bar[f"close_{name_b}"])
+                kalman_beta, kalman_P = kalman_update_incremental(
+                    kalman_beta, kalman_P, lp1_bar, lp2_bar,
+                    delta=kalman_delta, Ve=kalman_Ve,
+                )
+            current_beta = kalman_beta
+
+        # --- Structural updates: kappa0 + CIR (quarterly, 252-day) ---
+        if day_idx - last_structural_update >= structural_update_freq:
+            struct_start = max(0, day_idx - lookback_kappa)
+            struct_dates = all_dates[struct_start : day_idx]
+
+            if len(struct_dates) >= 60:
+                # Extract daily spread for structural kappa0
+                struct_mask = df["date"].isin(struct_dates) & df["is_day"]
+                struct_close = df.loc[struct_mask].groupby("date").last()
+                p1_s = struct_close[f"close_{name_a}"].values
+                p2_s = struct_close[f"close_{name_b}"].values
+                spread_struct = np.log(p1_s) - current_beta * np.log(p2_s)
+
+                if len(spread_struct) >= 30:
+                    dt_daily = 1.0 / 252
+                    try:
+                        _, _, _, rho_ols_struct = estimate_ou_discrete(
+                            spread_struct, dt=dt_daily
+                        )
+                        rho_corrected = andrews_median_unbiased_rho(
+                            rho_ols_struct, len(spread_struct),
+                        )
+                        current_rho_corrected = rho_corrected
+                        rho_clipped = float(np.clip(rho_corrected, 1e-6, 1.0 - 1e-6))
+                        current_kappa0_structural = -math.log(rho_clipped) / dt_daily
+                    except Exception:
+                        pass
+
+                # CIR structural: MLE + jackknife on 252-day RV
+                cir_start = max(0, day_idx - lookback_cir)
+                cir_dates = all_dates[cir_start : day_idx]
+                rv_dates_mask_s = (
+                    (rv_df["trading_date"].dt.date >= cir_dates[0])
+                    & (rv_df["trading_date"].dt.date < cal_date)
+                )
+                rv_struct = rv_df.loc[rv_dates_mask_s].dropna(subset=[rv_col])
+
+                if len(rv_struct) >= 30:
+                    rv_annual_s = rv_struct[rv_col].values * 252.0
+                    try:
+                        cir_mle = calibrate_cir_mle_multistart(rv_annual_s)
+                        jack = phillips_yu_jackknife_alpha(
+                            rv_annual_s, cir_mle["alpha_cir"],
+                        )
+                        current_cir_structural = {
+                            **cir_mle,
+                            "alpha_cir_jackknife": jack["alpha_jackknife"],
+                            "alpha_cir_uncorrected": cir_mle["alpha_cir"],
+                        }
+                        # Use jackknifed alpha as the structural estimate
+                        current_cir_structural["alpha_cir"] = jack["alpha_jackknife"]
+                    except Exception:
+                        pass
+
+                last_structural_update = day_idx
 
         # --- Extract day-session log-spread for calibration window ---
         win_mask = df["date"].isin(window_dates) & df["is_day"]
@@ -331,7 +480,7 @@ def calibrate_pair(
         if len(spread_hourly) < 50:
             continue
 
-        # --- Daily closing spread (last bar each day) for ESTAR ---
+        # --- Daily closing spread (last bar each day) for state variables ---
         win_df = df.loc[win_mask].copy()
         daily_close = win_df.groupby("date").last()
         p1_daily = daily_close[f"close_{name_a}"].values
@@ -342,21 +491,25 @@ def calibrate_pair(
         H_whittle = estimate_hurst_whittle(spread_hourly)
         H_log_qv = estimate_H_log_qv(spread_hourly)
 
-        # --- Mean-reversion estimation (exact discrete OU on daily closes) ---
+        # --- Mean-reversion (Tier 2: short-window for mu, state) ---
         dt_daily = 1.0 / 252
         try:
-            kappa_eff, mu_ou, _ = estimate_ou_discrete(spread_daily, dt=dt_daily)
+            kappa_eff, mu_ou, _, rho_ols = estimate_ou_discrete(
+                spread_daily, dt=dt_daily
+            )
         except Exception:
-            kappa_eff, mu_ou = 5.0, float(spread_daily.mean())
-        # ESTAR decomposition needs far more data than 60 daily obs;
-        # set kappa0 = kappa_eff, delta_kappa = 0 per window.
-        # Full-IS ESTAR can be estimated separately for walk-forward.
-        kappa0 = kappa_eff
+            kappa_eff, mu_ou, rho_ols = 5.0, float(spread_daily.mean()), 0.98
+
+        # Use structural kappa0 if available, else fall back to short-window
+        kappa0 = current_kappa0_structural if current_kappa0_structural is not None else kappa_eff
+        kappa0_uncorrected = kappa_eff
+        kappa0_method = "andrews" if current_kappa0_structural is not None else "short_window"
+
         delta_kappa = 0.0
         gamma = 50.0  # thesis default
         mu = mu_ou
 
-        # --- CIR calibration (variable-Δt on daily RV) ---
+        # --- CIR calibration (Tier 2: short-window moments for theta, V0) ---
         rv_dates_mask = (
             (rv_df["trading_date"].dt.date >= window_dates[0])
             & (rv_df["trading_date"].dt.date < cal_date)
@@ -365,35 +518,72 @@ def calibrate_pair(
 
         if len(rv_window) >= 10:
             rv_vals = rv_window[rv_col].values
-            # Annualise daily RV: V_annual = V_daily * 252
             rv_annual = rv_vals * 252.0
             cir = calibrate_cir_moments(rv_annual)
         else:
             cir = {"alpha_cir": 3.0, "theta": 0.04, "xi": 0.30, "V0": 0.04}
 
-        calibrations.append({
+        # Use structural CIR alpha if available
+        alpha_cir_out = cir["alpha_cir"]
+        alpha_cir_uncorrected = cir["alpha_cir"]
+        alpha_cir_method = "short_window_moments"
+        cir_loglik = None
+        feller_satisfied = True
+
+        if current_cir_structural is not None:
+            alpha_cir_out = current_cir_structural["alpha_cir"]
+            alpha_cir_uncorrected = current_cir_structural.get(
+                "alpha_cir_uncorrected", alpha_cir_out
+            )
+            alpha_cir_method = "mle_jackknife"
+            cir_loglik = current_cir_structural.get("loglik")
+            feller_satisfied = current_cir_structural.get("feller_satisfied", True)
+
+        # Kendall correction on the short-window rho (for diagnostics)
+        rho_kendall = kendall_bias_corrected_rho(rho_ols, len(spread_daily))
+
+        # --- Build output record ---
+        record = {
             "date": str(cal_date),
             "day_idx": day_idx,
             "n_bars": len(spread_hourly),
+            # Hedge ratio
             "hedge_ratio": round(current_beta, 6),
             "coint_pvalue": round(coint_p, 6),
+            "hedge_ratio_method": "kalman" if use_kalman_hedge and kalman_initialised else "engle_granger",
+            "hedge_ratio_uncertainty": round(kalman_P, 8) if kalman_P is not None else None,
+            # Hurst
             "H_whittle": round(H_whittle, 4) if np.isfinite(H_whittle) else None,
             "H_log_qv": round(H_log_qv, 4) if np.isfinite(H_log_qv) else None,
+            # Kappa (backward compatible + new structural fields)
             "kappa0": round(kappa0, 4),
+            "kappa0_structural": round(kappa0, 4) if kappa0_method == "andrews" else None,
+            "kappa0_uncorrected": round(kappa0_uncorrected, 4),
+            "kappa0_method": kappa0_method,
+            "rho_ols": round(rho_ols, 6),
+            "rho_corrected": round(current_rho_corrected, 6) if current_rho_corrected is not None else None,
             "delta_kappa": round(delta_kappa, 4),
             "gamma": round(gamma, 4),
             "mu": round(mu, 6),
-            "alpha_cir": round(cir["alpha_cir"], 4),
+            # CIR (backward compatible + new structural fields)
+            "alpha_cir": round(alpha_cir_out, 4),
+            "alpha_cir_structural": round(alpha_cir_out, 4) if alpha_cir_method == "mle_jackknife" else None,
+            "alpha_cir_uncorrected": round(alpha_cir_uncorrected, 4),
+            "alpha_cir_method": alpha_cir_method,
+            "cir_loglik": round(cir_loglik, 2) if cir_loglik is not None else None,
+            "feller_satisfied": feller_satisfied,
             "theta_cir": round(cir["theta"], 6),
             "xi_cir": round(cir["xi"], 4),
             "V0_cir": round(cir["V0"], 8),
-        })
+        }
+
+        calibrations.append(record)
 
     elapsed = time.perf_counter() - t_total
     print(f"  Calibrated {len(calibrations)} days in {elapsed:.1f}s "
           f"({elapsed/max(len(calibrations),1)*1000:.1f} ms/day)")
 
-    return calibrations
+    return calibrations, estar_diagnostics
 
 
 def main():
@@ -418,7 +608,9 @@ def main():
             print(f"  SKIP: {pair_data_dir}/hourly.csv not found")
             continue
 
-        calibrations = calibrate_pair(args.data_dir, pair_name, exchange)
+        calibrations, estar_diagnostics = calibrate_pair(
+            args.data_dir, pair_name, exchange
+        )
 
         # Save
         pair_out = os.path.join(args.out_dir, pair_name)
@@ -431,6 +623,16 @@ def main():
             "lookback_days": 60,
             "hedge_lookback_days": 252,
             "n_calibrations": len(calibrations),
+            "calibration_metadata": {
+                "tier1_lookback_kappa": 252,
+                "tier1_lookback_cir": 252,
+                "tier1_update_freq": 63,
+                "tier2_lookback": 60,
+                "kappa0_method": "andrews_median_unbiased",
+                "alpha_cir_method": "mle_multistart_jackknife",
+                "hedge_method": "kalman",
+                "estar_diagnostics": estar_diagnostics,
+            },
             "calibrations": calibrations,
         }
         with open(out_path, "w") as f:
@@ -439,19 +641,20 @@ def main():
 
         # Summary stats
         if calibrations:
-            df = pd.DataFrame(calibrations)
-            print(f"\n  Parameter summary (all {len(df)} days):")
-            for col in ["H_whittle", "H_log_qv", "kappa0", "delta_kappa",
-                         "alpha_cir", "theta_cir", "xi_cir"]:
-                vals = df[col].dropna()
+            cal_df = pd.DataFrame(calibrations)
+            print(f"\n  Parameter summary (all {len(cal_df)} days):")
+            for col in ["H_whittle", "H_log_qv", "kappa0", "kappa0_uncorrected",
+                         "alpha_cir", "alpha_cir_uncorrected",
+                         "theta_cir", "xi_cir"]:
+                vals = cal_df[col].dropna()
                 if len(vals) > 0:
-                    print(f"    {col:15s}: mean={vals.mean():.4f}  "
+                    print(f"    {col:25s}: mean={vals.mean():.4f}  "
                           f"std={vals.std():.4f}  "
                           f"[{vals.quantile(0.05):.4f}, {vals.quantile(0.95):.4f}]")
 
             # IS/OOS split
-            is_mask = df["date"] < "2018-01-01"
-            oos_mask = df["date"] >= "2018-01-01"
+            is_mask = cal_df["date"] < "2018-01-01"
+            oos_mask = cal_df["date"] >= "2018-01-01"
             print(f"    IS days: {is_mask.sum()}, OOS days: {oos_mask.sum()}")
 
 

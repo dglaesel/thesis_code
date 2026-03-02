@@ -92,7 +92,7 @@ phase2:
   M: 131072
   batch_size: 4096
   eval_batch_size: 4096
-  num_epochs: 5000
+  num_epochs: 1500
   learning_rate: 1.0e-3
   grad_clip: 1.0
   eval_every: 20

@@ -57,7 +57,8 @@ for SEED in "${SEED_LIST[@]}"; do
       --hidden "${HIDDEN}" \
       --feature-run-id "${FEATURE_RUN_ID}" \
       --device "cpu" \
-      --force
+      --force \
+      --num-epochs 1500
   ) &
 done
 

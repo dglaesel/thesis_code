@@ -52,10 +52,12 @@ def estimate_H_log_qv(spread: np.ndarray, coeffs: np.ndarray) -> float:
 
 
 def estimate_H_seg_sig_w100(spread: np.ndarray, coeffs: np.ndarray) -> float:
-    """H from segmented signature (window=100) via cubic polynomial.
+    """H from segmented log-signature (W=100 segments) via cubic polynomial.
 
-    Computes log-signatures over non-overlapping 100-bar segments,
-    averages their norms, and maps through the polynomial.
+    Matches h_estimator_worker.py (Eq. 7.61): sum of absolute Levy areas
+    across W=100 contiguous segments.  The Levy area is the level-2
+    log-signature component [e_0, e_1] of the time-augmented path.
+    The polynomial maps log(sum) → H.
     """
     try:
         import iisignature
@@ -63,31 +65,31 @@ def estimate_H_seg_sig_w100(spread: np.ndarray, coeffs: np.ndarray) -> float:
         return np.nan
 
     n = len(spread)
-    w = 100
-    if n < w:
+    W = 100          # number of segments (matches WINDOWS_SEG entry)
+    ws = n // W      # steps per segment
+    if ws < 2:
         return np.nan
 
     # Build time-augmented path
     t = np.linspace(0, 1, n)
     path = np.column_stack([t, spread])
 
-    # Non-overlapping segments
-    n_segs = n // w
-    norms = []
-    s = iisignature.prepare(2, 3, "O")
-    for i in range(n_segs):
-        seg = path[i * w : (i + 1) * w + 1]
-        ls = iisignature.logsig(seg[np.newaxis], s)[0]
-        norms.append(np.linalg.norm(ls))
+    # Level-2 logsig: components [L^1_0, L^1_1, L^2_{[0,1]}]
+    # L^2_{[0,1]} = Levy area = 0.5*(S^{01} - S^{10})
+    s_prep = iisignature.prepare(2, 2)
 
-    if not norms:
+    # Sum of absolute Levy areas across W contiguous segments
+    acc = 0.0
+    for w_idx in range(W):
+        i0 = w_idx * ws
+        i1 = min(i0 + ws, n - 1) + 1
+        ls = iisignature.logsig(path[i0:i1], s_prep)  # (3,)
+        acc += abs(ls[2])                               # |Levy area|
+
+    if acc <= 0:
         return np.nan
 
-    mean_norm = np.mean(norms)
-    if mean_norm <= 0:
-        return np.nan
-
-    return float(np.clip(np.polyval(coeffs, np.log(mean_norm)), 0.05, 0.95))
+    return float(np.clip(np.polyval(coeffs, np.log(acc)), 0.05, 0.95))
 
 
 def load_hourly_pair(data_dir: str, pair_name: str, exchange: str):

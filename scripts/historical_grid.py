@@ -45,10 +45,10 @@ FIXED_PARAMS = {"delta_kappa": 0.0, "gamma": 50.0}
 
 # Bounds: (min, max) per parameter — all annualised units
 PARAM_BOUNDS = {
-    "kappa0":      (0.5, 50.0),
+    "kappa0":      (0.5, 30.0),
     "delta_kappa": (0.0, 50.0),
     "gamma":       (0.1, 500.0),
-    "alpha_cir":   (0.5, 30.0),
+    "alpha_cir":   (0.5, 20.0),
     "theta_cir":   (1e-4, 1.0),       # annualised variance (√θ ∈ [0.01, 1.0])
     "xi_cir":      (0.01, 5.0),       # annualised vol-of-vol
     "H":           (0.05, 0.95),
@@ -78,9 +78,12 @@ def load_is_calibrations(results_dir: str, pair_name: str, is_cutoff: str = "201
             H = cal.get("H_whittle")
         if H is None or not np.isfinite(H):
             continue
+        # Prefer structural (bias-corrected) fields when available
+        kappa0 = cal.get("kappa0_structural") or cal["kappa0"]
+        alpha_cir = cal.get("alpha_cir_structural") or cal["alpha_cir"]
         rows.append([
-            cal["kappa0"],
-            cal["alpha_cir"],
+            kappa0,
+            alpha_cir,
             cal["theta_cir"],
             cal["xi_cir"],
             H,
