@@ -169,10 +169,11 @@ echo "  K=1000 features: ${N_1000}/10"
 if [ "$N_1000" -ge 10 ]; then
   TRN1000=$(
     sbatch --parsable \
+      --mem=192G \
       --export=ALL,RUN_ID="${RUN_ID}",FILT_K=1000 \
       scripts/slurm/phase2_filtration_train.sbatch
   )
-  echo "[submit] K=1000 train:  job ${TRN1000}  (10 tasks, immediate)"
+  echo "[submit] K=1000 train:  job ${TRN1000}  (10 tasks, 192G, immediate)"
 else
   # OOM-safe: oracle sequential (1 at a time), 160G memory
   PRE1000=$(
@@ -186,11 +187,12 @@ else
 
   TRN1000=$(
     sbatch --parsable \
+      --mem=192G \
       --dependency=afterok:${PRE1000} \
       --export=ALL,RUN_ID="${RUN_ID}",FILT_K=1000 \
       scripts/slurm/phase2_filtration_train.sbatch
   )
-  echo "[submit] K=1000 train:  job ${TRN1000}  (depends on ${PRE1000})"
+  echo "[submit] K=1000 train:  job ${TRN1000}  (192G, depends on ${PRE1000})"
 fi
 
 # ==============================================================
@@ -214,7 +216,7 @@ echo "============================================================"
 echo "  Main training:  12 jobs (no dependencies, precompute on disk)"
 echo "  Filtration:     K=500 + K=1000 (K=1500 dropped)"
 echo "  Historical:     1 job (upgraded calibration w/ bias corrections)"
-echo "  OOM protection: K=1000 oracle sequential 160G, K=500 oracle 2-parallel 120G"
+echo "  OOM protection: K=1000 pre 160G oracle-seq, K=1000 train 192G, K=500 pre 120G"
 echo "  Epoch config:   1500 (from config + CLI override)"
 echo ""
 echo "  Monitor:  squeue -u \$USER"
