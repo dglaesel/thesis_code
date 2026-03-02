@@ -3,10 +3,13 @@
 Rolling calibration pipeline for the historical study.
 
 For each calibration day, estimates parameters on a 60-day lookback window:
-  - Hurst H: Whittle MLE + signature log_qv cross-check
-  - CIR: MLE with variable-Δt on daily RV series
-  - ESTAR: concentrated NLLS on day-session hourly spread
-  - Hedge ratio: Engle-Granger OLS on 252-day lookback (monthly)
+  - Hurst H: Whittle MLE + log_qv cross-check
+  - Mean-reversion κ₀: AR(1) on daily closing spread (exact discrete OU)
+  - CIR: method-of-moments on annualised daily RV (5-day smoothed AR(1) for α)
+  - Hedge ratio: Engle-Granger OLS on 252-day lookback (monthly update)
+
+All output parameters are in **annualised** units.
+ESTAR decomposition (δκ, γ) is not identified from 60-day windows; fixed at defaults.
 
 Runs on IS (2015-2017) + OOS (2018-2025) periods.
 
@@ -28,11 +31,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from historical_data import (
-    estimate_hurst_whittle,
-    calibrate_cir_mle,
-    calibrate_estar,
-)
+from historical_data import estimate_hurst_whittle
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -40,6 +39,8 @@ from historical_data import (
 CT = "America/Chicago"
 CBOT_DAY_HOURS = list(range(9, 13))
 NYMEX_DAY_HOURS = list(range(8, 15))
+# Hourly bars per day for each exchange (day-session only)
+BARS_PER_DAY = {"CBOT": len(CBOT_DAY_HOURS), "NYMEX": len(NYMEX_DAY_HOURS)}
 
 # log_qv polynomial coefficients (Tier 2, from h_estimator aggregate)
 # np.polyval format: [c3, c2, c1, c0]
@@ -49,75 +50,70 @@ LOG_QV_COEFFS = np.array([0.000231, 0.001720, -0.078662, 0.233155])
 # ---------------------------------------------------------------------------
 # Variable-Δt CIR MLE (extends the fixed-dt version in historical_data.py)
 # ---------------------------------------------------------------------------
-def calibrate_cir_variable_dt(
-    rv_values: np.ndarray,
-    dt_values: np.ndarray,
+def calibrate_cir_moments(
+    rv_annual: np.ndarray,
 ) -> dict:
-    """CIR MLE with variable time steps between observations.
+    """Estimate CIR parameters via method-of-moments on annualised daily RV.
 
-    Parameters
-    ----------
-    rv_values : array of daily realized variances (no NaN)
-    dt_values : array of elapsed trading days between consecutive observations
-                (length = len(rv_values) - 1)
+    Uses 5-day smoothed RV for the AR(1) alpha estimate: daily RV is too noisy
+    for direct AR(1), but a 5-day rolling average captures the multi-day
+    persistence of stochastic volatility (cf. HAR-RV model).
 
-    Returns dict with alpha_cir, theta, xi, V0.
+    For CIR:  dV = alpha*(theta - V)dt + xi*sqrt(V)dW
+    Moments:
+      theta = E[V]
+      alpha from AR(1) on 5-day smoothed V (dt = 5/252 per step)
+      xi from Var[V] = xi^2 * theta / (2*alpha)
+
+    Returns dict with alpha_cir, theta, xi, V0 (all annualised).
     """
-    from scipy.optimize import minimize
-    from scipy.stats import ncx2
-
-    V = np.maximum(rv_values, 1e-10)
-    n = len(V) - 1
-    if n < 5:
+    V = np.maximum(rv_annual, 1e-10)
+    n = len(V)
+    if n < 10:
         return {"alpha_cir": 3.0, "theta": float(V.mean()),
                 "xi": 0.3, "V0": float(V[0])}
 
-    def neg_loglik(params):
-        alpha, theta, xi = params
-        if alpha <= 0 or theta <= 0 or xi <= 0:
-            return 1e10
-        if 2 * alpha * theta < xi * xi:
-            return 1e10
+    theta = float(V.mean())
 
-        ll = 0.0
-        for i in range(n):
-            dt = dt_values[i]
-            exp_adt = math.exp(-alpha * dt)
-            c = xi * xi * (1 - exp_adt) / (4 * alpha)
-            if c <= 0:
-                return 1e10
-            df = 4 * alpha * theta / (xi * xi)
-            nc = V[i] * exp_adt / c
-            if nc < 0:
-                return 1e10
-            x = V[i + 1] / c
-            if x <= 0:
-                return 1e10
-            lp = ncx2.logpdf(x, df, nc)
-            if not np.isfinite(lp):
-                return 1e10
-            ll += lp - np.log(c)
+    # 5-day rolling (overlapping) average for alpha estimation.
+    # Overlapping windows give more data points for a stable AR(1).
+    # The step-size between consecutive smoothed values is 1 day.
+    smooth_window = 5
+    if n >= smooth_window + 2:
+        V_smooth = np.convolve(V, np.ones(smooth_window) / smooth_window,
+                               mode="valid")
+        V_lag = V_smooth[:-1]
+        V_lead = V_smooth[1:]
+        X = np.column_stack([np.ones(len(V_lag)), V_lag])
+        coefs, _, _, _ = np.linalg.lstsq(X, V_lead, rcond=None)
+        rho = float(np.clip(coefs[1], 0.01, 0.999))
+        # dt between consecutive smoothed values = 1 day
+        dt_step = 1.0 / 252.0
+        alpha = -math.log(rho) / dt_step
+    else:
+        alpha = 3.0  # fallback
 
-        return -ll
+    # Clamp alpha to [0.5, 30] annualised (half-life between 8 days and 1.4 years)
+    alpha = float(np.clip(alpha, 0.5, 30.0))
 
-    V_mean = V.mean()
-    V_var = V.var()
-    alpha0 = 3.0
-    theta0 = V_mean
-    xi0 = max(0.1, np.sqrt(2 * alpha0 * max(V_var, 1e-10) / max(V_mean, 1e-10)))
+    # xi from variance: Var[V] = xi^2 * theta / (2*alpha)
+    V_var = float(V.var())
+    if theta > 0 and alpha > 0:
+        xi_sq = 2 * alpha * V_var / theta
+        xi = math.sqrt(max(xi_sq, 1e-6))
+    else:
+        xi = 0.3
 
-    result = minimize(
-        neg_loglik, [alpha0, theta0, xi0],
-        method="Nelder-Mead",
-        options={"maxiter": 5000, "xatol": 1e-8, "fatol": 1e-8},
-    )
+    # Enforce Feller: 2*alpha*theta > xi^2  →  xi < sqrt(2*alpha*theta)
+    xi_max = math.sqrt(2 * alpha * theta * 0.95)
+    xi = min(xi, xi_max)
+    xi = max(xi, 0.01)
 
-    alpha, theta, xi = result.x
     return {
-        "alpha_cir": float(max(alpha, 0.1)),
-        "theta": float(max(theta, 1e-6)),
-        "xi": float(max(xi, 0.01)),
-        "V0": float(V[0]),
+        "alpha_cir": round(alpha, 4),
+        "theta": round(theta, 6),
+        "xi": round(xi, 4),
+        "V0": round(float(V[0]), 6),
     }
 
 
@@ -130,6 +126,102 @@ def estimate_H_log_qv(spread: np.ndarray) -> float:
     if qv <= 0:
         return np.nan
     return float(np.clip(np.polyval(LOG_QV_COEFFS, np.log(qv)), 0.05, 0.95))
+
+
+# ---------------------------------------------------------------------------
+# Exact discrete OU MLE for kappa and mu (robust, works with ~60 observations)
+# ---------------------------------------------------------------------------
+def estimate_ou_discrete(z_daily: np.ndarray, dt: float = 1.0 / 252):
+    """Estimate OU parameters from exact discrete-time AR(1) regression.
+
+    z_{t+1} = mu*(1-rho) + rho*z_t + eps,  rho = exp(-kappa*dt)
+
+    Returns (kappa, mu, sigma_resid).
+    """
+    z_lag = z_daily[:-1]
+    z_lead = z_daily[1:]
+    # OLS: z_lead = c + rho * z_lag
+    X = np.column_stack([np.ones(len(z_lag)), z_lag])
+    coefs, _, _, _ = np.linalg.lstsq(X, z_lead, rcond=None)
+    c_hat, rho_hat = coefs
+
+    # Clip rho to (0, 1) for mean-reverting process
+    rho_hat = float(np.clip(rho_hat, 1e-6, 1.0 - 1e-6))
+    kappa = -math.log(rho_hat) / dt
+    mu = c_hat / (1 - rho_hat) if abs(1 - rho_hat) > 1e-10 else float(z_daily.mean())
+    sigma_resid = float(np.std(z_lead - c_hat - rho_hat * z_lag))
+    return kappa, mu, sigma_resid
+
+
+def calibrate_estar_discrete(
+    z_daily: np.ndarray,
+    dt: float = 1.0 / 252,
+    kappa_eff: float | None = None,
+    mu: float | None = None,
+):
+    """Calibrate ESTAR via exact discrete formulation.
+
+    Uses the model:
+      z_{t+1} = mu + (z_t - mu) * exp(-kappa(z_t) * dt) + noise
+    where kappa(z) = kappa0 + dk * (1 - exp(-gamma*(z-mu)^2)).
+
+    Falls back to constant kappa if ESTAR fit doesn't improve over OU.
+
+    Returns (kappa0, delta_kappa, gamma, mu).
+    """
+    from scipy.optimize import minimize
+
+    if mu is None:
+        mu = float(z_daily.mean())
+    if kappa_eff is None:
+        kappa_eff, mu, _ = estimate_ou_discrete(z_daily, dt)
+
+    z_lag = z_daily[:-1]
+    z_lead = z_daily[1:]
+    dev = z_lag - mu
+
+    # Baseline: constant kappa (OU) residual variance
+    rho_ou = np.exp(-kappa_eff * dt)
+    resid_ou = z_lead - mu - rho_ou * dev
+    rss_ou = float(np.sum(resid_ou ** 2))
+
+    def estar_rss(params):
+        k0, dk, gamma = params
+        if k0 <= 0 or dk < 0 or gamma <= 0:
+            return 1e10
+        kap = k0 + dk * (1 - np.exp(-gamma * dev ** 2))
+        rho_arr = np.exp(-kap * dt)
+        predicted = mu + rho_arr * dev
+        resid = z_lead - predicted
+        return float(np.sum(resid ** 2))
+
+    # Multi-start around OU estimate
+    best_rss = rss_ou
+    best_params = [kappa_eff, 0.0, 50.0]
+
+    for k0_frac in [0.3, 0.5, 0.7, 1.0]:
+        for dk0 in [0.0, kappa_eff * 0.5, kappa_eff]:
+            for g0 in [10.0, 50.0, 200.0]:
+                k0_init = kappa_eff * k0_frac
+                try:
+                    result = minimize(
+                        estar_rss, [k0_init, dk0, g0],
+                        method="Nelder-Mead",
+                        options={"maxiter": 5000},
+                    )
+                    if result.fun < best_rss * 0.98:  # require 2% improvement over OU
+                        best_rss = result.fun
+                        best_params = result.x.tolist()
+                except Exception:
+                    continue
+
+    k0, dk, gamma = best_params
+    return (
+        float(max(k0, 0.1)),
+        float(max(dk, 0.0)),
+        float(max(gamma, 0.1)),
+        mu,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -166,7 +258,13 @@ def calibrate_pair(
     lookback_hedge: int = 252,
     hedge_update_freq: int = 21,  # ~monthly
 ):
-    """Run rolling calibration for one pair."""
+    """Run rolling calibration for one pair.
+
+    All output parameters are in **annualised** units:
+      - kappa0, delta_kappa: annual mean-reversion rates
+      - alpha_cir, theta_cir, xi_cir: annual CIR parameters
+      - H: dimensionless Hurst exponent
+    """
     name_map = {
         "petroleum": ("HO", "RB"),
     }
@@ -182,6 +280,9 @@ def calibrate_pair(
     # Day-session filter
     hours = CBOT_DAY_HOURS if exchange == "CBOT" else NYMEX_DAY_HOURS
     df["is_day"] = df["hour_ct"].dt.hour.isin(hours)
+    n_bars_per_day = BARS_PER_DAY[exchange]
+    # dt between consecutive hourly bars in annualised units
+    dt_hourly = 1.0 / (252 * n_bars_per_day)
 
     # Load daily RV
     rv_path = os.path.join(data_dir, pair_name, "daily_rv.csv")
@@ -225,20 +326,35 @@ def calibrate_pair(
         win_mask = df["date"].isin(window_dates) & df["is_day"]
         p1 = df.loc[win_mask, f"close_{name_a}"].values
         p2 = df.loc[win_mask, f"close_{name_b}"].values
-        spread = np.log(p1) - current_beta * np.log(p2)
+        spread_hourly = np.log(p1) - current_beta * np.log(p2)
 
-        if len(spread) < 50:
+        if len(spread_hourly) < 50:
             continue
 
-        # --- Hurst estimation ---
-        H_whittle = estimate_hurst_whittle(spread)
-        H_log_qv = estimate_H_log_qv(spread)
+        # --- Daily closing spread (last bar each day) for ESTAR ---
+        win_df = df.loc[win_mask].copy()
+        daily_close = win_df.groupby("date").last()
+        p1_daily = daily_close[f"close_{name_a}"].values
+        p2_daily = daily_close[f"close_{name_b}"].values
+        spread_daily = np.log(p1_daily) - current_beta * np.log(p2_daily)
 
-        # --- ESTAR calibration ---
+        # --- Hurst estimation (on hourly spread — more data) ---
+        H_whittle = estimate_hurst_whittle(spread_hourly)
+        H_log_qv = estimate_H_log_qv(spread_hourly)
+
+        # --- Mean-reversion estimation (exact discrete OU on daily closes) ---
+        dt_daily = 1.0 / 252
         try:
-            kappa0, delta_kappa, gamma, mu = calibrate_estar(spread, dt=1.0)
+            kappa_eff, mu_ou, _ = estimate_ou_discrete(spread_daily, dt=dt_daily)
         except Exception:
-            kappa0, delta_kappa, gamma, mu = 5.0, 0.0, 50.0, float(spread.mean())
+            kappa_eff, mu_ou = 5.0, float(spread_daily.mean())
+        # ESTAR decomposition needs far more data than 60 daily obs;
+        # set kappa0 = kappa_eff, delta_kappa = 0 per window.
+        # Full-IS ESTAR can be estimated separately for walk-forward.
+        kappa0 = kappa_eff
+        delta_kappa = 0.0
+        gamma = 50.0  # thesis default
+        mu = mu_ou
 
         # --- CIR calibration (variable-Δt on daily RV) ---
         rv_dates_mask = (
@@ -249,18 +365,16 @@ def calibrate_pair(
 
         if len(rv_window) >= 10:
             rv_vals = rv_window[rv_col].values
-            # Variable Δt: actual elapsed trading days
-            rv_dates_sorted = rv_window["trading_date"].values
-            dt_days = np.diff(rv_dates_sorted).astype("timedelta64[D]").astype(float)
-            dt_trading = dt_days / 1.0  # already in days, use as-is for CIR
-            cir = calibrate_cir_variable_dt(rv_vals, dt_trading)
+            # Annualise daily RV: V_annual = V_daily * 252
+            rv_annual = rv_vals * 252.0
+            cir = calibrate_cir_moments(rv_annual)
         else:
             cir = {"alpha_cir": 3.0, "theta": 0.04, "xi": 0.30, "V0": 0.04}
 
         calibrations.append({
             "date": str(cal_date),
             "day_idx": day_idx,
-            "n_bars": len(spread),
+            "n_bars": len(spread_hourly),
             "hedge_ratio": round(current_beta, 6),
             "coint_pvalue": round(coint_p, 6),
             "H_whittle": round(H_whittle, 4) if np.isfinite(H_whittle) else None,

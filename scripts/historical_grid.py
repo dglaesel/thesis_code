@@ -31,25 +31,39 @@ import numpy as np
 # ---------------------------------------------------------------------------
 # Physical constraints
 # ---------------------------------------------------------------------------
+# Grid columns: all 7 parameters in the output
 PARAM_NAMES = [
     "kappa0", "delta_kappa", "gamma",
     "alpha_cir", "theta_cir", "xi_cir", "H",
 ]
 
-# Bounds: (min, max) per parameter
+# PCA columns: only the parameters that vary across calibration windows.
+# delta_kappa and gamma require far more data than 60-day windows to identify
+# (ESTAR nonlinearity is weak per-window); they are set to fixed defaults.
+PCA_PARAM_NAMES = ["kappa0", "alpha_cir", "theta_cir", "xi_cir", "H"]
+FIXED_PARAMS = {"delta_kappa": 0.0, "gamma": 50.0}
+
+# Bounds: (min, max) per parameter — all annualised units
 PARAM_BOUNDS = {
-    "kappa0":      (0.5, 30.0),
-    "delta_kappa": (0.0, 30.0),
-    "gamma":       (1.0, 200.0),
-    "alpha_cir":   (0.1, 30.0),
-    "theta_cir":   (1e-6, 0.5),
-    "xi_cir":      (0.01, 2.0),
+    "kappa0":      (0.5, 50.0),
+    "delta_kappa": (0.0, 50.0),
+    "gamma":       (0.1, 500.0),
+    "alpha_cir":   (0.5, 30.0),
+    "theta_cir":   (1e-4, 1.0),       # annualised variance (√θ ∈ [0.01, 1.0])
+    "xi_cir":      (0.01, 5.0),       # annualised vol-of-vol
     "H":           (0.05, 0.95),
 }
 
 
 def load_is_calibrations(results_dir: str, pair_name: str, is_cutoff: str = "2018-01-01"):
-    """Load IS-period calibration vectors from calibrations.json."""
+    """Load IS-period calibration vectors from calibrations.json.
+
+    Returns (n_days, 5) matrix with columns matching PCA_PARAM_NAMES:
+      [kappa0, alpha_cir, theta_cir, xi_cir, H]
+
+    Uses H_log_qv as the primary Hurst estimate (robust on hourly spreads).
+    Falls back to H_whittle only if H_log_qv is missing.
+    """
     path = os.path.join(results_dir, pair_name, "calibrations.json")
     with open(path) as f:
         data = json.load(f)
@@ -58,17 +72,18 @@ def load_is_calibrations(results_dir: str, pair_name: str, is_cutoff: str = "201
     for cal in data["calibrations"]:
         if cal["date"] >= is_cutoff:
             continue
-        # Skip rows with missing H
-        if cal["H_whittle"] is None:
+        # Prefer H_log_qv (robust on short stationary series)
+        H = cal.get("H_log_qv")
+        if H is None or not np.isfinite(H):
+            H = cal.get("H_whittle")
+        if H is None or not np.isfinite(H):
             continue
         rows.append([
             cal["kappa0"],
-            cal["delta_kappa"],
-            cal["gamma"],
             cal["alpha_cir"],
             cal["theta_cir"],
             cal["xi_cir"],
-            cal["H_whittle"],
+            H,
         ])
 
     X = np.array(rows)
@@ -83,11 +98,15 @@ def build_grid(
     margin_frac: float = 0.15,
     seed: int = 42,
 ) -> tuple[np.ndarray, dict]:
-    """PCA + LHS grid construction.
+    """PCA + LHS grid construction on calibrated parameters.
+
+    Runs PCA on the 5D varying parameters (PCA_PARAM_NAMES), then maps back
+    to the full 7D output (PARAM_NAMES) by inserting fixed defaults for
+    delta_kappa and gamma.
 
     Parameters
     ----------
-    X : (n_days, 7) IS calibration matrix
+    X : (n_days, 5) IS calibration matrix (columns = PCA_PARAM_NAMES)
     n_grid : number of grid points (default: max(50, 10*d_eff))
     var_threshold : cumulative variance threshold for PCA
     margin_frac : safety margin on PC ranges (fraction)
@@ -95,15 +114,16 @@ def build_grid(
 
     Returns
     -------
-    grid_7d : (n_grid, 7) grid in original parameter space
+    grid_7d : (n_grid, 7) grid in full parameter space (PARAM_NAMES order)
     info : dict with PCA diagnostics
     """
     from sklearn.preprocessing import StandardScaler
     from sklearn.decomposition import PCA
     from scipy.stats.qmc import LatinHypercube
 
-    n_samples, n_dim = X.shape
-    assert n_dim == len(PARAM_NAMES)
+    n_samples, n_pca_dim = X.shape
+    assert n_pca_dim == len(PCA_PARAM_NAMES), \
+        f"Expected {len(PCA_PARAM_NAMES)} columns, got {n_pca_dim}"
 
     # --- Standardise ---
     scaler = StandardScaler()
@@ -115,8 +135,8 @@ def build_grid(
 
     cumvar = np.cumsum(pca.explained_variance_ratio_)
     d_eff = int(np.searchsorted(cumvar, var_threshold) + 1)
-    d_eff = min(d_eff, n_dim)
-    print(f"  PCA: d_eff={d_eff}, cumulative variance={cumvar[d_eff-1]:.4f}")
+    d_eff = min(d_eff, n_pca_dim)
+    print(f"  PCA: d_eff={d_eff}/{n_pca_dim}, cumulative variance={cumvar[d_eff-1]:.4f}")
     print(f"  Eigenvalue spectrum: {pca.explained_variance_ratio_[:d_eff+1].round(4)}")
 
     # --- LHS in PC space ---
@@ -138,18 +158,26 @@ def build_grid(
     # Scale to extended PC range
     lhs_pc = pc_min_ext + lhs_unit * (pc_max_ext - pc_min_ext)
 
-    # --- Inverse transform: PC -> standardised -> original ---
-    # Pad with zeros for dimensions beyond d_eff
-    lhs_full = np.zeros((n_grid, n_dim))
+    # --- Inverse transform: PC -> standardised -> original (5D) ---
+    lhs_full = np.zeros((n_grid, n_pca_dim))
     lhs_full[:, :d_eff] = lhs_pc
 
     grid_std = pca.inverse_transform(lhs_full)
-    grid_7d = scaler.inverse_transform(grid_std)
+    grid_5d = scaler.inverse_transform(grid_std)
 
-    # --- Clip to physical constraints ---
-    for j, name in enumerate(PARAM_NAMES):
+    # Clip PCA dimensions to physical bounds
+    for j, name in enumerate(PCA_PARAM_NAMES):
         lo, hi = PARAM_BOUNDS[name]
-        grid_7d[:, j] = np.clip(grid_7d[:, j], lo, hi)
+        grid_5d[:, j] = np.clip(grid_5d[:, j], lo, hi)
+
+    # --- Assemble full 7D grid (PARAM_NAMES order) ---
+    grid_7d = np.zeros((n_grid, len(PARAM_NAMES)))
+    for j, name in enumerate(PARAM_NAMES):
+        if name in FIXED_PARAMS:
+            grid_7d[:, j] = FIXED_PARAMS[name]
+        else:
+            pca_idx = PCA_PARAM_NAMES.index(name)
+            grid_7d[:, j] = grid_5d[:, pca_idx]
 
     # Enforce Feller condition: 2*alpha*theta > xi^2
     alpha_idx = PARAM_NAMES.index("alpha_cir")
@@ -172,6 +200,9 @@ def build_grid(
 
     info = {
         "n_is_samples": n_samples,
+        "n_pca_dims": n_pca_dim,
+        "pca_param_names": PCA_PARAM_NAMES,
+        "fixed_params": FIXED_PARAMS,
         "d_effective": d_eff,
         "explained_variance": round(float(cumvar[d_eff - 1]), 4),
         "eigenvalues": pca.explained_variance_ratio_.tolist(),
@@ -220,12 +251,15 @@ def main():
             continue
 
         # IS parameter summary
-        print(f"\n  IS parameter ranges:")
-        for j, name in enumerate(PARAM_NAMES):
+        print(f"\n  IS parameter ranges (PCA dimensions):")
+        for j, name in enumerate(PCA_PARAM_NAMES):
             vals = X[:, j]
             print(f"    {name:15s}: mean={vals.mean():.4f}  "
                   f"std={vals.std():.4f}  "
                   f"[{np.percentile(vals, 5):.4f}, {np.percentile(vals, 95):.4f}]")
+        print(f"  Fixed parameters:")
+        for name, val in FIXED_PARAMS.items():
+            print(f"    {name:15s}: {val}")
 
         grid_7d, info = build_grid(
             X,
@@ -263,6 +297,8 @@ def main():
             "d_effective": info["d_effective"],
             "explained_variance": info["explained_variance"],
             "param_names": PARAM_NAMES,
+            "pca_param_names": info["pca_param_names"],
+            "fixed_params": info["fixed_params"],
             "eigenvalues": [round(v, 6) for v in info["eigenvalues"]],
             "cumulative_variance": [round(v, 6) for v in info["cumulative_variance"]],
             "n_feller_fix": info["n_feller_fix"],

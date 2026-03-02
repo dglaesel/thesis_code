@@ -240,7 +240,13 @@ def calibrate_estar(
 
     kappa(z) = kappa0 + delta_kappa * (1 - exp(-gamma * (z - mu)^2))
 
-    Returns (kappa0, delta_kappa, gamma, mu).
+    Parameters
+    ----------
+    spread : array of spread values (e.g. hourly log-price spread)
+    dt : time between consecutive observations in **annualised** units.
+         For hourly bars: dt = 1/(252 * n_bars_per_day).
+
+    Returns (kappa0, delta_kappa, gamma, mu) — all in annualised units.
     """
     from scipy.optimize import minimize
 
@@ -258,12 +264,25 @@ def calibrate_estar(
         resid = dz - predicted_dz
         return float(np.sum(resid ** 2))
 
-    result = minimize(
-        residuals, [5.0, 5.0, 50.0],
-        method="Nelder-Mead",
-        options={"maxiter": 10000},
-    )
-    kappa0, dk, gamma = result.x
+    # Try multiple starting points — kappa0 range depends on dt
+    best_rss = 1e20
+    best_params = [5.0, 5.0, 50.0]
+    for k0 in [2.0, 5.0, 10.0, 20.0]:
+        for dk0 in [0.0, 5.0, 10.0]:
+            for g0 in [10.0, 50.0, 100.0]:
+                try:
+                    result = minimize(
+                        residuals, [k0, dk0, g0],
+                        method="Nelder-Mead",
+                        options={"maxiter": 10000},
+                    )
+                    if result.fun < best_rss:
+                        best_rss = result.fun
+                        best_params = result.x.tolist()
+                except Exception:
+                    continue
+
+    kappa0, dk, gamma = best_params
     return (
         float(max(kappa0, 0.1)),
         float(max(dk, 0.0)),
