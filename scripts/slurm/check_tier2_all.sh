@@ -251,9 +251,9 @@ if [ ${#FILT_MISS_TRN[@]} -gt 0 ]; then
 fi
 
 # =====================================================================
-#  4. H-ESTIMATOR (Whittle patch + aggregate)
+#  4. H-ESTIMATOR (97 npz: H=0.02..0.98 step 0.01 + aggregate)
 # =====================================================================
-section_header "4. H-Estimator"
+section_header "4. H-Estimator (97 workers + aggregate)"
 
 H_EST_DIR="results/h_estimator"
 H_OK=0; H_MISS=0; H_MISS_LIST=()
@@ -265,32 +265,35 @@ if [ -f "${H_EST_DIR}/aggregate_summary.json" ]; then
 else
   H_MISS=$((H_MISS+1))
   H_MISS_LIST+=("  aggregate_summary.json")
-  echo "  aggregate_summary.json  $(fail)"
+  echo -e "  aggregate_summary.json  $(fail)"
 fi
 
-# Check that npz files contain whittle data (spot check a few key H values)
-WHITTLE_OK=0; WHITTLE_TOTAL=0
-for HV in 0.125 0.25 0.375 0.50 0.75; do
-  HPT=$(printf "h_%sp%s.npz" "$(echo $HV | cut -d. -f1)" "$(echo $HV | cut -d. -f2)")
-  # Fix: h_0p125 etc
-  HPT="h_$(echo $HV | sed 's/^0*//; s/\./p/')"
-  # Normalize: 0.125 → 0p125, 0.25 → 0p25, etc.
-  HPT="h_$(echo $HV | sed 's/\./p/').npz"
-  WHITTLE_TOTAL=$((WHITTLE_TOTAL+1))
+# Count npz files (expected: 97, one per H in 0.02..0.98 step 0.01)
+EXPECTED_NPZ=97
+TOTAL_NPZ=$(ls ${H_EST_DIR}/h_0p*.npz 2>/dev/null | wc -l)
+
+# Check each expected npz: h_0p02.npz .. h_0p98.npz
+NPZ_OK=0; NPZ_MISS_LIST=()
+for H_INT in $(seq 2 98); do
+  HPT=$(printf "h_0p%02d.npz" "$H_INT")
   if [ -f "${H_EST_DIR}/${HPT}" ]; then
-    WHITTLE_OK=$((WHITTLE_OK+1))
+    NPZ_OK=$((NPZ_OK+1))
   else
-    H_MISS_LIST+=("  ${HPT}")
+    NPZ_MISS_LIST+=("  ${HPT}")
   fi
 done
-echo "  Whittle npz (key H values): ${WHITTLE_OK}/${WHITTLE_TOTAL}"
 
-# Count total npz files
-TOTAL_NPZ=$(ls ${H_EST_DIR}/h_*.npz 2>/dev/null | wc -l)
-echo "  Total npz files: ${TOTAL_NPZ}"
+if [ $NPZ_OK -eq $EXPECTED_NPZ ]; then
+  echo -e "  Worker npz files: ${NPZ_OK}/${EXPECTED_NPZ}  $(ok)"
+else
+  echo -e "  Worker npz files: ${NPZ_OK}/${EXPECTED_NPZ}  $(fail)"
+  for item in "${NPZ_MISS_LIST[@]:0:10}"; do echo -e "  $(fail) ${item}"; done
+  [ ${#NPZ_MISS_LIST[@]} -gt 10 ] && echo "  ... and $((${#NPZ_MISS_LIST[@]}-10)) more"
+fi
 
-H_OK=$((H_OK+WHITTLE_OK))
-H_MISS=$((H_MISS+(WHITTLE_TOTAL-WHITTLE_OK)))
+H_OK=$((H_OK+NPZ_OK))
+H_MISS=$((H_MISS+(EXPECTED_NPZ-NPZ_OK)))
+H_TOTAL=$((1+EXPECTED_NPZ))
 GRAND_OK=$((GRAND_OK+H_OK)); GRAND_MISS=$((GRAND_MISS+H_MISS))
 
 if [ ${#H_MISS_LIST[@]} -gt 0 ]; then
@@ -376,7 +379,7 @@ if command -v squeue &>/dev/null; then
   RUNNING=$(squeue -u $USER --noheader 2>/dev/null | wc -l)
   if [ "$RUNNING" -gt 0 ]; then
     echo "  Currently queued/running: ${RUNNING} jobs"
-    squeue -u $USER --format="  %-12i %-10P %-12j %-3T %12M %R" --noheader 2>/dev/null
+    squeue -u $USER -o "  %12i %10P %12j %3t %12M %R" --noheader 2>/dev/null
   else
     echo "  No jobs currently queued or running."
   fi
@@ -435,7 +438,7 @@ printf "  Precompute (main):     %3d/25\n" "$(find "${FEAT}/${RUN}/tier_T2" -nam
 printf "  Training   (main):     %3d/200\n" "$(find "${RUNS}/${RUN}/tier_T2" -name summary.json 2>/dev/null | wc -l)"
 printf "  Filtration precompute: %3d/30\n" "${FILT_PRE_OK}"
 printf "  Filtration training:   %3d/30\n" "${FILT_TRN_OK}"
-printf "  H-estimator:           %3d/%d\n" "${H_OK}" "$((H_OK+H_MISS))"
+printf "  H-estimator:           %3d/%d\n" "${H_OK}" "${H_TOTAL}"
 printf "  Historical:            %3d/%d\n" "${HIST_OK}" "$((HIST_OK+HIST_MISS))"
 echo "  ─────────────────────────────"
 printf "  Total:                 %3d/%d\n" "${GRAND_OK}" "${GRAND_TOTAL}"
