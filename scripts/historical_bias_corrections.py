@@ -4,7 +4,7 @@ Bias-correction and diagnostic functions for the historical calibration pipeline
 
 Four areas:
   1. kappa0 bias correction (Andrews median-unbiased, Kendall, multi-horizon)
-  2. CIR MLE with multistart + Phillips-Yu jackknife
+  2. CIR via log-OU + Kendall correction (replaces MLE + jackknife)
   3. Kalman filter hedge ratio
   4. ESTAR diagnostics (Terasvirta linearity test, KSS unit-root test)
 
@@ -16,8 +16,6 @@ import math
 from typing import Optional
 
 import numpy as np
-from scipy.optimize import minimize
-from scipy.stats import ncx2
 
 
 # ============================================================================
@@ -166,200 +164,88 @@ def multi_horizon_kappa(
 
 
 # ============================================================================
-# Area 2: CIR MLE with multistart + Phillips-Yu jackknife
+# Area 2: CIR via log-OU + Kendall correction
 # ============================================================================
 
-def calibrate_cir_mle_multistart(
+def calibrate_cir_log_ou(
     rv_annual: np.ndarray,
     dt: float = 1.0 / 252,
-    feller_penalty: float = 100.0,
-    n_starts: int = 10,
-    seed: int = 42,
 ) -> dict:
-    """CIR MLE via ncx2 transition density with multi-start optimisation.
+    """Estimate CIR-equivalent parameters via AR(1) on log(RV) + Kendall correction.
 
-    dV = alpha*(theta - V)dt + xi*sqrt(V)dW
+    The log-OU model d(log V) = -alpha*(log V - mu_log)*dt + xi_log*dW has constant
+    diffusion, eliminating the CIR discretisation bias (Tang & Chen 2009). The AR(1)
+    coefficient on log(RV) is bias-corrected via Kendall (1954): instant, analytical.
 
-    Uses L-BFGS-B with bounds. Starting points: 1 moment-of-methods warm-start
-    + 9 from a 3x3 grid on (alpha, xi).
+    CIR-equivalent parameters are recovered via:
+      theta = exp(mu_log + 0.5*sigma_log_stat^2)
+      xi_cir ~ xi_log * sqrt(theta)  (delta method)
 
     Parameters
     ----------
-    rv_annual : annualised realised variance series
-    dt : time step (default 1/252 for daily)
-    feller_penalty : soft penalty weight for Feller violation
-    n_starts : total number of optimisation starts
-    seed : not used (deterministic grid), kept for API consistency
+    rv_annual : annualised realised variance series (daily)
+    dt : time step (default 1/252)
 
     Returns
     -------
-    dict with alpha_cir, theta, xi, V0, loglik, feller_satisfied, method.
+    dict with alpha_cir, theta, xi, V0, rho_ols, rho_corrected,
+    mu_log, xi_log, feller_satisfied, method.
     """
     V = np.maximum(rv_annual, 1e-10)
-    n = len(V) - 1
+    n = len(V)
 
-    if n < 5:
+    if n < 10:
         theta = float(V.mean())
         return {
             "alpha_cir": 3.0, "theta": theta, "xi": 0.3,
-            "V0": float(V[0]), "loglik": np.nan,
-            "feller_satisfied": True, "method": "fallback",
+            "V0": float(V[0]), "rho_ols": np.nan, "rho_corrected": np.nan,
+            "mu_log": np.nan, "xi_log": np.nan,
+            "feller_satisfied": True, "method": "log_ou_fallback",
         }
 
-    # Moment-of-methods initial guess
-    V_mean = float(V.mean())
-    V_var = float(V.var())
-    alpha_mom = 3.0
-    theta_mom = V_mean
-    xi_mom = max(0.1, math.sqrt(2.0 * alpha_mom * V_var / max(V_mean, 1e-10)))
+    logV = np.log(V)
+    mu_log = float(logV.mean())
+    logV_dm = logV - mu_log
 
-    # Bounds
-    alpha_bounds = (0.1, 100.0)
-    theta_bounds = (1e-6, 10.0)
-    xi_bounds = (0.01, 10.0)
-    bounds = [alpha_bounds, theta_bounds, xi_bounds]
+    # AR(1) OLS on demeaned log(RV)
+    rho_ols = float(np.sum(logV_dm[:-1] * logV_dm[1:]) / np.sum(logV_dm[:-1] ** 2))
+    rho_ols = float(np.clip(rho_ols, -0.999, 0.999))
 
-    def neg_loglik(params):
-        alpha, theta, xi = params
-        if alpha <= 0 or theta <= 0 or xi <= 0:
-            return 1e10
+    # Kendall (1954) analytical bias correction
+    rho_corrected = kendall_bias_corrected_rho(rho_ols, n)
+    rho_corrected = float(np.clip(rho_corrected, 0.001, 0.9999))
 
-        exp_adt = math.exp(-alpha * dt)
-        c = xi * xi * (1.0 - exp_adt) / (4.0 * alpha)
-        if c <= 1e-30:
-            return 1e10
-        df = 4.0 * alpha * theta / (xi * xi)
+    alpha = -math.log(rho_corrected) / dt
+    alpha = float(np.clip(alpha, 0.1, 50.0))
 
-        ll = 0.0
-        for i in range(n):
-            nc = V[i] * exp_adt / c
-            if nc < 0:
-                return 1e10
-            x = V[i + 1] / c
-            if x <= 0:
-                return 1e10
-            lp = ncx2.logpdf(x, df, nc)
-            if not np.isfinite(lp):
-                return 1e10
-            ll += lp - math.log(c)
+    # Residual variance → xi_log
+    resid = logV_dm[1:] - rho_corrected * logV_dm[:-1]
+    sigma_log = float(np.std(resid, ddof=1))
+    xi_log = sigma_log / math.sqrt(dt) if dt > 0 else 0.3
 
-        # Soft Feller penalty
-        feller_margin = 2.0 * alpha * theta - xi * xi
-        penalty = 0.0
-        if feller_margin < 0:
-            penalty = feller_penalty * feller_margin ** 2
+    # Convert log-OU params to CIR-equivalent
+    sigma_log_stat = float(np.std(logV, ddof=1))
+    theta_cir = math.exp(mu_log + 0.5 * sigma_log_stat ** 2)
+    xi_cir = xi_log * math.sqrt(theta_cir)
 
-        return -ll + penalty
-
-    # Build starting points: MoM + 3x3 grid on (alpha, xi)
-    alpha_grid = [1.0, 5.0, 15.0]
-    xi_grid = [0.1, 0.5, 1.5]
-    starts = [(alpha_mom, theta_mom, xi_mom)]
-    for a0 in alpha_grid:
-        for x0 in xi_grid:
-            starts.append((a0, theta_mom, x0))
-
-    best_val = 1e20
-    best_params = (alpha_mom, theta_mom, xi_mom)
-
-    for s in starts[:n_starts]:
-        try:
-            result = minimize(
-                neg_loglik, list(s),
-                method="L-BFGS-B",
-                bounds=bounds,
-                options={"maxiter": 2000, "ftol": 1e-10},
-            )
-            if result.fun < best_val:
-                best_val = result.fun
-                best_params = tuple(result.x)
-        except Exception:
-            continue
-
-    alpha, theta, xi = best_params
-    feller_ok = 2.0 * alpha * theta > xi * xi
-
-    # If Feller violated, reduce xi
+    # Enforce Feller: 2*alpha*theta > xi^2
+    feller_ok = 2.0 * alpha * theta_cir > xi_cir * xi_cir
     if not feller_ok:
-        xi = math.sqrt(2.0 * alpha * theta * 0.95)
-        xi = max(xi, 0.01)
+        xi_cir = math.sqrt(2.0 * alpha * theta_cir * 0.95)
+        xi_cir = max(xi_cir, 0.01)
         feller_ok = True
 
     return {
         "alpha_cir": round(float(alpha), 4),
-        "theta": round(float(theta), 6),
-        "xi": round(float(xi), 4),
+        "theta": round(float(theta_cir), 6),
+        "xi": round(float(xi_cir), 4),
         "V0": round(float(V[0]), 6),
-        "loglik": round(float(-best_val), 2),
+        "rho_ols": round(float(rho_ols), 6),
+        "rho_corrected": round(float(rho_corrected), 6),
+        "mu_log": round(float(mu_log), 4),
+        "xi_log": round(float(xi_log), 4),
         "feller_satisfied": bool(feller_ok),
-        "method": "mle_multistart",
-    }
-
-
-def phillips_yu_jackknife_alpha(
-    rv_annual: np.ndarray,
-    alpha_full: float,
-    dt: float = 1.0 / 252,
-) -> dict:
-    """Phillips-Yu (2005) half-sample jackknife for CIR mean-reversion speed.
-
-    alpha_jack = 2 * alpha_full - 0.5 * (alpha_half1 + alpha_half2)
-
-    This removes the O(1/n) bias in alpha_cir estimation.
-
-    Parameters
-    ----------
-    rv_annual : annualised realised variance series
-    alpha_full : alpha estimated from the full sample
-    dt : time step
-
-    Returns
-    -------
-    dict with alpha_jackknife, alpha_half1, alpha_half2, alpha_full.
-    """
-    V = np.maximum(rv_annual, 1e-10)
-    n = len(V)
-    mid = n // 2
-
-    if mid < 10:
-        return {
-            "alpha_jackknife": alpha_full,
-            "alpha_half1": alpha_full,
-            "alpha_half2": alpha_full,
-            "alpha_full": alpha_full,
-        }
-
-    def estimate_alpha_moments(v_sub):
-        """Quick MoM alpha from an RV subsample."""
-        if len(v_sub) < 5:
-            return alpha_full
-        # 5-day smoothed AR(1) for alpha
-        smooth_window = min(5, len(v_sub) - 2)
-        if smooth_window < 2:
-            return alpha_full
-        v_smooth = np.convolve(v_sub, np.ones(smooth_window) / smooth_window,
-                               mode="valid")
-        if len(v_smooth) < 3:
-            return alpha_full
-        v_lag = v_smooth[:-1]
-        v_lead = v_smooth[1:]
-        X = np.column_stack([np.ones(len(v_lag)), v_lag])
-        coefs, _, _, _ = np.linalg.lstsq(X, v_lead, rcond=None)
-        rho = float(np.clip(coefs[1], 0.01, 0.999))
-        alpha = -math.log(rho) / dt
-        return float(np.clip(alpha, 0.1, 200.0))
-
-    alpha_h1 = estimate_alpha_moments(V[:mid])
-    alpha_h2 = estimate_alpha_moments(V[mid:])
-
-    alpha_jack = 2.0 * alpha_full - 0.5 * (alpha_h1 + alpha_h2)
-    alpha_jack = float(np.clip(alpha_jack, 0.1, 200.0))
-
-    return {
-        "alpha_jackknife": round(alpha_jack, 4),
-        "alpha_half1": round(alpha_h1, 4),
-        "alpha_half2": round(alpha_h2, 4),
-        "alpha_full": round(alpha_full, 4),
+        "method": "log_ou_kendall",
     }
 
 

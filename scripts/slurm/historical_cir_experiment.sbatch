@@ -5,7 +5,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
-#SBATCH --time=01:00:00
+#SBATCH --time=02:00:00
 #SBATCH --output=results/slurm/cir_experiment_%j.out
 #SBATCH --error=results/slurm/cir_experiment_%j.err
 
@@ -14,7 +14,7 @@
 # Tests 7 estimation methods × 3 RV sources (leg-A, spread, H-corrected spread)
 # on rolling 252-day windows with quarterly steps.
 #
-# Expected runtime: ~10-20 min (single-threaded, no heavy optimisation).
+# Expected runtime: ~50-70 min (Andrews bisection is the bottleneck).
 #
 # Prerequisites:
 #   - data/historical/petroleum/hourly.csv must exist
