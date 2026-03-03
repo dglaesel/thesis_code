@@ -317,7 +317,8 @@ def compute_logsig_pool(
         return compute_logsignatures(paths_aug, m_max).to(dtype=torch.float32, device=torch.device("cpu"))
 
     paths_np = paths_aug.detach().cpu().numpy().astype(np.float64, copy=False)
-    s = iisignature.prepare(d, m_max, method)
+    prep_method = "O" if method == "logsigjoin" else method
+    s = iisignature.prepare(d, m_max, prep_method)
     dim = iisignature.logsiglength(d, m_max)
     logsigs = np.zeros((M, K_plus_1, dim), dtype=np.float64)
     ZZ = np.zeros((M, dim), dtype=np.float64)
@@ -364,7 +365,8 @@ def compute_windowed_logsig_pool(
         print(f"[WARNING] window_steps={window_steps} > K={K}; all windows will be prefix-style")
 
     paths_np = paths_aug.detach().cpu().numpy().astype(np.float64, copy=False)
-    s = iisignature.prepare(d, m_max, method)
+    prep_method = "O" if method == "logsigjoin" else method
+    s = iisignature.prepare(d, m_max, prep_method)
     dim = iisignature.logsiglength(d, m_max)
     logsigs = np.zeros((M, K_plus_1, dim), dtype=np.float64)
 
@@ -679,7 +681,8 @@ def compute_logsig_pool_nd(
         )
 
     paths_np = paths_aug.detach().cpu().numpy().astype(np.float64, copy=False)
-    s = iisignature.prepare(d, m_max, method)
+    prep_method = "O" if method == "logsigjoin" else method
+    s = iisignature.prepare(d, m_max, prep_method)
     dim = iisignature.logsiglength(d, m_max)
     logsigs = np.zeros((M, K_plus_1, dim), dtype=np.float64)
     ZZ = np.zeros((M, dim), dtype=np.float64)

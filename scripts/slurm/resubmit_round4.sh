@@ -87,7 +87,7 @@ echo ""
 get_mem() {
   local ARCH=$1 N=$2
   case "${ARCH}" in
-    alin) echo "16G" ;;
+    alin) echo "24G" ;;
     adnn)
       case "${N}" in
         1) echo "24G" ;;
