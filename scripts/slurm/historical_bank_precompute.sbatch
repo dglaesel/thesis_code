@@ -78,19 +78,13 @@ for gp in g['grid_points']:
     print(gp['H'])
 "))
 
-MISSING_CONFIGS=0
-for (( i=0; i<N_GRID; i++ )); do
-    IDX=$(printf "%03d" $i)
-    if [ ! -f "${CONFIG_DIR}/gp_${IDX}.yaml" ]; then
-        echo "ERROR: Missing ${CONFIG_DIR}/gp_${IDX}.yaml"
-        MISSING_CONFIGS=1
-    fi
-done
-if [ "${MISSING_CONFIGS}" -eq 1 ]; then
-    echo "ERROR: Missing config files. Run historical_bank_generate_configs.py first."
-    exit 1
-fi
-echo "[check] All ${N_GRID} config files present"
+# --- Generate per-grid-point configs (idempotent) ---
+echo "[setup] Generating per-grid-point configs..."
+python scripts/historical_bank_generate_configs.py \
+    --grid "${GRID_JSON}" \
+    --base-config config/historical_bank.yaml \
+    --out-dir "${CONFIG_DIR}"
+echo "[check] All ${N_GRID} config files generated"
 
 python3 -c "
 import iisignature

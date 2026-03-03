@@ -46,10 +46,12 @@ N_LIST="1 2 3 4"
 ARCH_LIST="alin adnn"
 SEED_LIST="0 1 2 3 4"
 K_LIST="500 1000 1500"
+EXPECTED_EPOCHS=1500
 
 # Counters
 GRAND_OK=0
 GRAND_MISS=0
+GRAND_STALE=0
 
 section_header() {
   echo ""
@@ -124,8 +126,9 @@ for item in "${MISS_LIST[@]+"${MISS_LIST[@]}"}"; do [ -n "$item" ] && echo -e " 
 # =====================================================================
 section_header "2. Tier 2 Main Training (200 tasks)"
 
-SEC_OK=0; SEC_MISS=0
+SEC_OK=0; SEC_MISS=0; SEC_STALE=0
 MISS_LIST=()
+STALE_LIST=()
 
 echo ""
 printf "  %-8s  " ""
@@ -141,8 +144,14 @@ for A in ${ARCH_LIST}; do
       for S in ${SEED_LIST}; do
         F="${RUNS}/${RUN}/tier_T2/level_L1/${HD}/seed_${S}/integrator_exact/N_${N}/arch_${A}/summary.json"
         if [ -f "$F" ]; then
-          COUNT=$((COUNT+1))
-          SEC_OK=$((SEC_OK+1))
+          EPOCHS=$(python3 -c "import json; print(json.load(open('${F}')).get('total_epochs','?'))" 2>/dev/null || echo "?")
+          if [ "${EPOCHS}" = "${EXPECTED_EPOCHS}" ]; then
+            COUNT=$((COUNT+1))
+            SEC_OK=$((SEC_OK+1))
+          else
+            SEC_STALE=$((SEC_STALE+1))
+            STALE_LIST+=("  ${A} N=${N} H=${H} seed=${S}  (epochs=${EPOCHS}, expected=${EXPECTED_EPOCHS})")
+          fi
         else
           SEC_MISS=$((SEC_MISS+1))
           MISS_LIST+=("  ${A} N=${N} H=${H} seed=${S}")
@@ -158,9 +167,13 @@ for A in ${ARCH_LIST}; do
   echo ""
 done
 
-GRAND_OK=$((GRAND_OK+SEC_OK)); GRAND_MISS=$((GRAND_MISS+SEC_MISS))
+GRAND_OK=$((GRAND_OK+SEC_OK)); GRAND_MISS=$((GRAND_MISS+SEC_MISS)); GRAND_STALE=$((GRAND_STALE+SEC_STALE))
 echo ""
-echo "  Result: ${SEC_OK}/200 complete"
+echo "  Result: ${SEC_OK}/200 complete (expected ${EXPECTED_EPOCHS} epochs)"
+if [ ${SEC_STALE} -gt 0 ]; then
+  echo -e "  ${YELLOW}Stale: ${SEC_STALE} results with wrong epoch count (prior round?)${NC}"
+  for item in "${STALE_LIST[@]}"; do echo -e "  $(warn) ${item}"; done
+fi
 if [ ${#MISS_LIST[@]} -gt 0 ] && [ ${#MISS_LIST[@]} -le 20 ]; then
   for item in "${MISS_LIST[@]}"; do echo -e "  $(fail) ${item}"; done
 elif [ ${#MISS_LIST[@]} -gt 20 ]; then
@@ -174,9 +187,10 @@ fi
 section_header "3. Filtration (K=500,1000,1500 — H=0.25, N=4, adnn)"
 
 FILT_PRE_OK=0; FILT_PRE_MISS=0
-FILT_TRN_OK=0; FILT_TRN_MISS=0
+FILT_TRN_OK=0; FILT_TRN_MISS=0; FILT_TRN_STALE=0
 FILT_MISS_PRE=()
 FILT_MISS_TRN=()
+FILT_STALE_TRN=()
 
 for K in ${K_LIST}; do
   FRUN="${RUN}_filtK${K}"
@@ -209,7 +223,13 @@ for K in ${K_LIST}; do
     # Standard training
     F="${RUNS}/${FRUN}/tier_T2/level_L1/H_0p25/seed_${S}/integrator_exact/N_4/arch_adnn/summary.json"
     if [ -f "$F" ]; then
-      STD_TRN=$((STD_TRN+1)); FILT_TRN_OK=$((FILT_TRN_OK+1))
+      EPOCHS=$(python3 -c "import json; print(json.load(open('${F}')).get('total_epochs','?'))" 2>/dev/null || echo "?")
+      if [ "${EPOCHS}" = "${EXPECTED_EPOCHS}" ]; then
+        STD_TRN=$((STD_TRN+1)); FILT_TRN_OK=$((FILT_TRN_OK+1))
+      else
+        FILT_TRN_STALE=$((FILT_TRN_STALE+1))
+        FILT_STALE_TRN+=("  K=${K} seed=${S} standard  (epochs=${EPOCHS})")
+      fi
     else
       FILT_TRN_MISS=$((FILT_TRN_MISS+1))
       FILT_MISS_TRN+=("  K=${K} seed=${S} standard")
@@ -218,7 +238,13 @@ for K in ${K_LIST}; do
     # Oracle training
     F="${RUNS}/${FRUN}/tier_T2/level_L1/H_0p25/seed_${S}/integrator_exact/N_4/arch_adnn_oracle/summary.json"
     if [ -f "$F" ]; then
-      ORA_TRN=$((ORA_TRN+1)); FILT_TRN_OK=$((FILT_TRN_OK+1))
+      EPOCHS=$(python3 -c "import json; print(json.load(open('${F}')).get('total_epochs','?'))" 2>/dev/null || echo "?")
+      if [ "${EPOCHS}" = "${EXPECTED_EPOCHS}" ]; then
+        ORA_TRN=$((ORA_TRN+1)); FILT_TRN_OK=$((FILT_TRN_OK+1))
+      else
+        FILT_TRN_STALE=$((FILT_TRN_STALE+1))
+        FILT_STALE_TRN+=("  K=${K} seed=${S} oracle    (epochs=${EPOCHS})")
+      fi
     else
       FILT_TRN_MISS=$((FILT_TRN_MISS+1))
       FILT_MISS_TRN+=("  K=${K} seed=${S} oracle")
@@ -235,10 +261,15 @@ done
 
 GRAND_OK=$((GRAND_OK+FILT_PRE_OK+FILT_TRN_OK))
 GRAND_MISS=$((GRAND_MISS+FILT_PRE_MISS+FILT_TRN_MISS))
+GRAND_STALE=$((GRAND_STALE+FILT_TRN_STALE))
 
 echo ""
 echo "  Filtration totals: precompute ${FILT_PRE_OK}/30, training ${FILT_TRN_OK}/30"
 
+if [ ${FILT_TRN_STALE} -gt 0 ]; then
+  echo -e "  ${YELLOW}Stale: ${FILT_TRN_STALE} filtration results with wrong epoch count${NC}"
+  for item in "${FILT_STALE_TRN[@]}"; do echo -e "  $(warn) ${item}"; done
+fi
 if [ ${#FILT_MISS_PRE[@]} -gt 0 ]; then
   echo ""
   echo "  Incomplete precompute:"
@@ -435,18 +466,24 @@ section_header "GRAND TOTAL"
 GRAND_TOTAL=$((GRAND_OK + GRAND_MISS))
 echo ""
 printf "  Precompute (main):     %3d/25\n" "$(find "${FEAT}/${RUN}/tier_T2" -name windows_meta.json 2>/dev/null | wc -l)"
-printf "  Training   (main):     %3d/200\n" "$(find "${RUNS}/${RUN}/tier_T2" -name summary.json 2>/dev/null | wc -l)"
+printf "  Training   (main):     %3d/200  (epoch-validated)\n" "${SEC_OK}"
 printf "  Filtration precompute: %3d/30\n" "${FILT_PRE_OK}"
-printf "  Filtration training:   %3d/30\n" "${FILT_TRN_OK}"
+printf "  Filtration training:   %3d/30   (epoch-validated)\n" "${FILT_TRN_OK}"
 printf "  H-estimator:           %3d/%d\n" "${H_OK}" "${H_TOTAL}"
 printf "  Historical:            %3d/%d\n" "${HIST_OK}" "$((HIST_OK+HIST_MISS))"
 echo "  ─────────────────────────────"
 printf "  Total:                 %3d/%d\n" "${GRAND_OK}" "${GRAND_TOTAL}"
+if [ ${GRAND_STALE} -gt 0 ]; then
+  printf "  Stale:                 %3d      (wrong epoch count)\n" "${GRAND_STALE}"
+fi
 echo ""
 
-if [ $GRAND_MISS -eq 0 ]; then
+if [ $GRAND_MISS -eq 0 ] && [ $GRAND_STALE -eq 0 ]; then
   echo -e "  ${GREEN}${BOLD}ALL COMPLETE${NC}"
+elif [ $GRAND_MISS -eq 0 ] && [ $GRAND_STALE -gt 0 ]; then
+  echo -e "  ${YELLOW}${BOLD}${GRAND_STALE} STALE (need re-run with --force)${NC}"
 else
   echo -e "  ${RED}${BOLD}${GRAND_MISS} MISSING${NC}"
+  [ $GRAND_STALE -gt 0 ] && echo -e "  ${YELLOW}${BOLD}${GRAND_STALE} STALE${NC}"
 fi
 echo ""
