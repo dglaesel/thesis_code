@@ -170,12 +170,19 @@ def multi_horizon_kappa(
 def calibrate_cir_log_ou(
     rv_annual: np.ndarray,
     dt: float = 1.0 / 252,
+    horizon: int = 20,
 ) -> dict:
-    """Estimate CIR-equivalent parameters via AR(1) on log(RV) + Kendall correction.
+    """Estimate CIR-equivalent parameters via multi-horizon AR on log(RV).
 
-    The log-OU model d(log V) = -alpha*(log V - mu_log)*dt + xi_log*dW has constant
-    diffusion, eliminating the CIR discretisation bias (Tang & Chen 2009). The AR(1)
-    coefficient on log(RV) is bias-corrected via Kendall (1954): instant, analytical.
+    Daily log(RV) at lag-1 is dominated by microstructure noise, producing
+    alpha >> 50.  At longer horizons the noise averages out and alpha converges
+    to the true structural value (~5-10 for petroleum).
+
+    Uses AR(1) at lag *horizon* on log(RV):
+        log V_{t+h} = c + rho_h * log V_t + eps
+        alpha = -log(rho_h) / (h * dt)
+
+    Kendall (1954) bias correction is applied to rho_h.
 
     CIR-equivalent parameters are recovered via:
       theta = exp(mu_log + 0.5*sigma_log_stat^2)
@@ -185,41 +192,49 @@ def calibrate_cir_log_ou(
     ----------
     rv_annual : annualised realised variance series (daily)
     dt : time step (default 1/252)
+    horizon : AR lag in days (default 20, ~1 month)
 
     Returns
     -------
-    dict with alpha_cir, theta, xi, V0, rho_ols, rho_corrected,
-    mu_log, xi_log, feller_satisfied, method.
+    dict with alpha_cir, theta, xi, V0, rho_h, rho_h_corrected,
+    horizon, mu_log, xi_log, feller_satisfied, method.
     """
     V = np.maximum(rv_annual, 1e-10)
     n = len(V)
 
-    if n < 10:
+    if n < horizon + 10:
         theta = float(V.mean())
         return {
             "alpha_cir": 3.0, "theta": theta, "xi": 0.3,
-            "V0": float(V[0]), "rho_ols": np.nan, "rho_corrected": np.nan,
-            "mu_log": np.nan, "xi_log": np.nan,
-            "feller_satisfied": True, "method": "log_ou_fallback",
+            "V0": float(V[0]), "rho_h": np.nan, "rho_h_corrected": np.nan,
+            "horizon": horizon, "mu_log": np.nan, "xi_log": np.nan,
+            "feller_satisfied": True, "method": "log_ou_h20_fallback",
         }
 
     logV = np.log(V)
     mu_log = float(logV.mean())
+
+    # AR(1) at lag h on demeaned log(RV)
     logV_dm = logV - mu_log
+    z_lag = logV_dm[:-horizon]
+    z_lead = logV_dm[horizon:]
+    rho_h = float(np.sum(z_lag * z_lead) / np.sum(z_lag ** 2))
+    rho_h = float(np.clip(rho_h, -0.999, 0.999))
 
-    # AR(1) OLS on demeaned log(RV)
-    rho_ols = float(np.sum(logV_dm[:-1] * logV_dm[1:]) / np.sum(logV_dm[:-1] ** 2))
-    rho_ols = float(np.clip(rho_ols, -0.999, 0.999))
+    # Kendall correction: effective sample size is n_eff = n // horizon
+    # (non-overlapping blocks), but we use overlapping OLS with n - h obs
+    n_eff = len(z_lag)
+    rho_h_corrected = kendall_bias_corrected_rho(rho_h, n_eff)
+    rho_h_corrected = float(np.clip(rho_h_corrected, 0.001, 0.9999))
 
-    # Kendall (1954) analytical bias correction
-    rho_corrected = kendall_bias_corrected_rho(rho_ols, n)
-    rho_corrected = float(np.clip(rho_corrected, 0.001, 0.9999))
-
-    alpha = -math.log(rho_corrected) / dt
+    alpha = -math.log(rho_h_corrected) / (horizon * dt)
     alpha = float(np.clip(alpha, 0.1, 50.0))
 
-    # Residual variance → xi_log
-    resid = logV_dm[1:] - rho_corrected * logV_dm[:-1]
+    # xi_log from lag-1 residuals (lag-1 rho is biased for alpha but fine for
+    # residual variance, which is a consistent estimator regardless of horizon)
+    rho_1 = float(np.sum(logV_dm[:-1] * logV_dm[1:]) / np.sum(logV_dm[:-1] ** 2))
+    rho_1 = float(np.clip(rho_1, -0.999, 0.999))
+    resid = logV_dm[1:] - rho_1 * logV_dm[:-1]
     sigma_log = float(np.std(resid, ddof=1))
     xi_log = sigma_log / math.sqrt(dt) if dt > 0 else 0.3
 
@@ -240,12 +255,13 @@ def calibrate_cir_log_ou(
         "theta": round(float(theta_cir), 6),
         "xi": round(float(xi_cir), 4),
         "V0": round(float(V[0]), 6),
-        "rho_ols": round(float(rho_ols), 6),
-        "rho_corrected": round(float(rho_corrected), 6),
+        "rho_h": round(float(rho_h), 6),
+        "rho_h_corrected": round(float(rho_h_corrected), 6),
+        "horizon": horizon,
         "mu_log": round(float(mu_log), 4),
         "xi_log": round(float(xi_log), 4),
         "feller_satisfied": bool(feller_ok),
-        "method": "log_ou_kendall",
+        "method": "log_ou_h20",
     }
 
 

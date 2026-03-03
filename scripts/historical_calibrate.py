@@ -528,7 +528,7 @@ def calibrate_pair(
             alpha_cir_uncorrected = current_cir_structural.get(
                 "alpha_cir_uncorrected", alpha_cir_out
             )
-            alpha_cir_method = "log_ou_kendall"
+            alpha_cir_method = "log_ou_h20"
             cir_loglik = None  # log-OU doesn't produce a CIR log-likelihood
             feller_satisfied = current_cir_structural.get("feller_satisfied", True)
 
@@ -560,7 +560,7 @@ def calibrate_pair(
             "mu": round(mu, 6),
             # CIR (backward compatible + new structural fields)
             "alpha_cir": round(alpha_cir_out, 4),
-            "alpha_cir_structural": round(alpha_cir_out, 4) if alpha_cir_method == "log_ou_kendall" else None,
+            "alpha_cir_structural": round(alpha_cir_out, 4) if alpha_cir_method == "log_ou_h20" else None,
             "alpha_cir_uncorrected": round(alpha_cir_uncorrected, 4),
             "alpha_cir_method": alpha_cir_method,
             "cir_loglik": round(cir_loglik, 2) if cir_loglik is not None else None,
@@ -622,7 +622,7 @@ def main():
                 "tier1_update_freq": 63,
                 "tier2_lookback": 60,
                 "kappa0_method": "andrews_median_unbiased",
-                "alpha_cir_method": "log_ou_kendall",
+                "alpha_cir_method": "log_ou_h20",
                 "hedge_method": "kalman",
                 "estar_diagnostics": estar_diagnostics,
             },
