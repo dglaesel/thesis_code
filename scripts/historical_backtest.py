@@ -223,6 +223,7 @@ def run_backtest(
     n_eval: int = 200,
     n_paths: int = 1000,
     forward_days: int = FORWARD_DAYS,
+    substeps: int = 1,
     base_seed: int = 42,
 ):
     """Run forward-simulation backtest on calibrated parameters."""
@@ -248,12 +249,18 @@ def run_backtest(
     df["date"] = df["hour_ct"].dt.date
     df["is_day"] = df["hour_ct"].dt.hour.isin(NYMEX_DAY_HOURS)
 
-    all_dates = sorted(df["date"].unique())
+    # Only dates with day-session bars (excludes weekends with overnight-only bars)
+    day_df = df.loc[df["is_day"]]
+    all_dates = sorted(day_df["date"].unique())
     all_dates_str = [str(d) for d in all_dates]
     date_to_idx = {d: i for i, d in enumerate(all_dates_str)}
 
+    # Only consider calibration dates that appear in the day-session data
+    day_date_set = set(all_dates_str)
+    cal_dates_valid = [d for d in cal_dates if d in day_date_set]
+
     # Select evaluation dates
-    eval_dates = select_eval_dates(cal_dates, all_dates_str, n_eval, forward_days)
+    eval_dates = select_eval_dates(cal_dates_valid, all_dates_str, n_eval, forward_days)
     print(f"  Selected {len(eval_dates)} evaluation dates")
     if not eval_dates:
         print("  WARNING: No eligible evaluation dates found")
@@ -261,7 +268,7 @@ def run_backtest(
 
     # Annualised T for forward_days trading days
     T = forward_days / 252.0
-    K = forward_days
+    K_sim = forward_days * substeps  # internal simulation grid
 
     windows = []
     for wi, eval_date in enumerate(eval_dates):
@@ -311,13 +318,23 @@ def run_backtest(
 
         Z0 = Z_actual[0]
 
-        # Simulate
+        # Simulate at fine resolution, downsample to daily
         rng = np.random.default_rng(base_seed + wi)
-        B_H = simulate_fbm_cholesky_np(H, T, K, n_paths, rng)
-        V = simulate_cir_exact_np(n_paths, K, T, alpha_cir, theta_cir,
+        B_H = simulate_fbm_cholesky_np(H, T, K_sim, n_paths, rng)
+        V = simulate_cir_exact_np(n_paths, K_sim, T, alpha_cir, theta_cir,
                                   xi_cir_safe, V0, rng)
-        Z_sim = simulate_spread_euler_np(B_H, V, Z0, mu, kappa0,
-                                         delta_kappa, gamma, T, K)
+        Z_sim_fine = simulate_spread_euler_np(B_H, V, Z0, mu, kappa0,
+                                              delta_kappa, gamma, T, K_sim)
+
+        # Downsample to daily (every substeps-th point)
+        daily_idx = np.arange(0, K_sim + 1, substeps)  # [0, sub, 2*sub, ..., K_sim]
+        Z_sim = Z_sim_fine[:, daily_idx]  # (M, forward_days+1)
+
+        # Skip if simulation blew up
+        if not np.all(np.isfinite(Z_sim)):
+            n_bad = np.sum(~np.isfinite(Z_sim))
+            print(f"    {eval_date}: skip (non-finite values in {n_bad} cells)")
+            continue
 
         # Metrics
         metrics = compute_backtest_metrics(Z_sim, Z_actual)
@@ -342,15 +359,25 @@ def run_backtest(
               f"var_ratio={metrics['variance_ratio']:.2f}  "
               f"term_pctl={metrics['terminal_percentile']:.2f}")
 
-    # Summary
+    # Summary (raw + trimmed excluding blow-ups with RMSE > 1.0)
     if windows:
+        clean = [w for w in windows if w["rmse"] < 1.0]
+        n_blowup = len(windows) - len(clean)
         summary = {
+            "n_eval_windows": len(windows),
+            "n_blowup": n_blowup,
             "mean_coverage": round(np.mean([w["coverage_90"] for w in windows]), 4),
             "mean_rmse": round(np.mean([w["rmse"] for w in windows]), 6),
             "mean_variance_ratio": round(np.mean([w["variance_ratio"] for w in windows]), 4),
             "mean_terminal_percentile": round(np.mean([w["terminal_percentile"] for w in windows]), 4),
-            "n_eval_windows": len(windows),
         }
+        if clean:
+            summary["trimmed_n"] = len(clean)
+            summary["trimmed_coverage"] = round(np.mean([w["coverage_90"] for w in clean]), 4)
+            summary["trimmed_rmse"] = round(np.mean([w["rmse"] for w in clean]), 6)
+            summary["trimmed_variance_ratio_mean"] = round(np.mean([w["variance_ratio"] for w in clean]), 4)
+            summary["trimmed_variance_ratio_median"] = round(float(np.median([w["variance_ratio"] for w in clean])), 4)
+            summary["trimmed_terminal_percentile"] = round(np.mean([w["terminal_percentile"] for w in clean]), 4)
     else:
         summary = {"n_eval_windows": 0}
 
@@ -363,10 +390,16 @@ def run_backtest(
         json.dump(result, f, indent=2)
     print(f"\n  Saved {out_path}")
     if windows:
-        print(f"  Summary: coverage={summary['mean_coverage']:.2f}  "
+        print(f"  Raw ({len(windows)}): coverage={summary['mean_coverage']:.2f}  "
               f"rmse={summary['mean_rmse']:.4f}  "
               f"var_ratio={summary['mean_variance_ratio']:.2f}  "
               f"term_pctl={summary['mean_terminal_percentile']:.2f}")
+        if summary.get("trimmed_n"):
+            print(f"  Trimmed ({summary['trimmed_n']}, excl {summary['n_blowup']} blow-ups): "
+                  f"coverage={summary['trimmed_coverage']:.2f}  "
+                  f"rmse={summary['trimmed_rmse']:.4f}  "
+                  f"var_ratio_med={summary['trimmed_variance_ratio_median']:.2f}  "
+                  f"term_pctl={summary['trimmed_terminal_percentile']:.2f}")
 
     return result
 
@@ -383,6 +416,8 @@ def main():
     parser.add_argument("--n-eval", type=int, default=200)
     parser.add_argument("--n-paths", type=int, default=1000)
     parser.add_argument("--forward-days", type=int, default=FORWARD_DAYS)
+    parser.add_argument("--substeps", type=int, default=10,
+                        help="Euler sub-steps per trading day")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -398,6 +433,7 @@ def main():
         n_eval=args.n_eval,
         n_paths=args.n_paths,
         forward_days=args.forward_days,
+        substeps=args.substeps,
         base_seed=args.seed,
     )
 

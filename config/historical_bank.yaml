@@ -1,0 +1,63 @@
+# Historical policy bank — base config template
+# Each grid point gets its own copy with tier2 params overridden.
+# Used by: scripts/historical_bank_generate_configs.py
+
+# --- Top-level ---
+T: 1.0
+K: 500
+alpha: 1.0
+phi: 0.02
+eta: 0.0
+c: 0.002
+v_bar: 5.0
+Q_0: 0.0
+
+# --- Phase 2 training settings ---
+phase2:
+  M: 131072
+  m_max: 4
+  num_epochs: 1500
+  batch_size: 4096
+  eval_every: 20
+  eval_batch_size: 4096
+  learning_rate: 1.0e-3
+  lr_factor: 0.5
+  lr_patience: 15
+  lr_cooldown: 5
+  lr_min: 1.0e-5
+  grad_clip: 1.0
+  train_frac: 0.8
+  val_frac_of_train: 0.2
+  split_mode: index
+  split_seed_offset: 12345
+  feature_dtype: float32
+  iisignature_method: logsigjoin
+  warm_restarts: 3
+  epochs_per_audition: 30
+  features_root: results/phase2/features
+  runs_root: results/phase2/runs
+  manifest_path: results/run_manifest.txt
+  integrator_L1: exact
+  spread_params:
+    mu: 0.0
+  baseline:
+    q_target: 1.0
+    ou_cz_grid: [0.5, 1.0, 2.0, 3.0, 5.0]
+    ou_cq_grid: [0.0, 0.5, 1.0, 2.0]
+    zscore_entry_grid: [1.0, 1.5, 2.0]
+    zscore_exit_grid: [0.0, 0.25, 0.5]
+
+# --- Tier 2 (CIR stochastic volatility + ESTAR) ---
+# Placeholders — overridden per grid point by generate_configs.py
+tier2:
+  kappa0: 5.0
+  delta_kappa: 0.0
+  gamma: 50.0
+  alpha_cir: 3.0
+  theta: 0.04
+  xi: 0.30
+  V0: 0.04
+  seed_cir_offset: 10000
+
+# --- Device ---
+device: cpu
