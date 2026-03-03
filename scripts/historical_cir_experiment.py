@@ -39,8 +39,7 @@ import pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from historical_data import estimate_hurst_whittle
 from historical_bias_corrections import (
-    andrews_median_unbiased_rho,
-    calibrate_cir_mle_multistart,
+    kendall_bias_corrected_rho,
 )
 
 # ---------------------------------------------------------------------------
@@ -84,67 +83,62 @@ def method_moments(V: np.ndarray, dt: float = 1 / 252) -> dict:
 
 
 def method_mle(V: np.ndarray, alpha_ub: float = 100.0) -> dict:
-    """CIR MLE (ncx2 transition density)."""
-    result = calibrate_cir_mle_multistart(V, n_starts=10)
-    # Re-run with custom upper bound if needed
-    if alpha_ub != 100.0:
-        from scipy.stats import ncx2 as ncx2_dist
-        from scipy.optimize import minimize
-        V_ = np.maximum(V, 1e-10)
-        n = len(V_) - 1
-        dt = 1 / 252
-        V_mean = float(V_.mean())
+    """CIR MLE (ncx2 transition density), self-contained."""
+    from scipy.stats import ncx2 as ncx2_dist
+    from scipy.optimize import minimize
+    V_ = np.maximum(V, 1e-10)
+    n = len(V_) - 1
+    dt = 1 / 252
+    V_mean = float(V_.mean())
 
-        def neg_ll(params):
-            a, t, x = params
-            if a <= 0 or t <= 0 or x <= 0:
-                return 1e10
-            ea = math.exp(-a * dt)
-            c = x * x * (1 - ea) / (4 * a)
-            if c <= 1e-30:
-                return 1e10
-            df = 4 * a * t / (x * x)
-            V_prev, V_next = V_[:-1], V_[1:]
-            nc = V_prev * ea / c
-            xv = V_next / c
-            bad = (nc < 0) | (xv <= 0)
-            if bad.any():
-                return 1e10
-            lps = ncx2_dist.logpdf(xv, df, nc)
-            if not np.all(np.isfinite(lps)):
-                return 1e10
-            fm = 2 * a * t - x * x
-            penalty = 100 * fm ** 2 if fm < 0 else 0
-            return -(lps.sum() - n * np.log(c)) + penalty
+    def neg_ll(params):
+        a, t, x = params
+        if a <= 0 or t <= 0 or x <= 0:
+            return 1e10
+        ea = math.exp(-a * dt)
+        c = x * x * (1 - ea) / (4 * a)
+        if c <= 1e-30:
+            return 1e10
+        df = 4 * a * t / (x * x)
+        V_prev, V_next = V_[:-1], V_[1:]
+        nc = V_prev * ea / c
+        xv = V_next / c
+        bad = (nc < 0) | (xv <= 0)
+        if bad.any():
+            return 1e10
+        lps = ncx2_dist.logpdf(xv, df, nc)
+        if not np.all(np.isfinite(lps)):
+            return 1e10
+        fm = 2 * a * t - x * x
+        penalty = 100 * fm ** 2 if fm < 0 else 0
+        return -(lps.sum() - n * np.log(c)) + penalty
 
-        best_val, best_p = 1e20, None
-        for a0 in [1, 5, 20, 100, 500]:
-            for x0 in [0.1, 0.5, 2.0]:
-                try:
-                    res = minimize(neg_ll, [a0, V_mean, x0], method="L-BFGS-B",
-                                   bounds=[(0.01, alpha_ub), (1e-6, 10), (0.01, 20)],
-                                   options={"maxiter": 2000, "ftol": 1e-10})
-                    if res.fun < best_val:
-                        best_val, best_p = res.fun, res.x
-                except Exception:
-                    pass
-        if best_p is not None:
-            a, t, x = best_p
-            feller = 2 * a * t > x * x
-            if not feller:
-                x = math.sqrt(2 * a * t * 0.95)
-                x = max(x, 0.01)
-            return {"alpha": round(float(a), 4), "theta": round(float(t), 6),
-                    "xi": round(float(x), 4), "loglik": round(float(-best_val), 2),
-                    "method": f"mle_ub{int(alpha_ub)}"}
-    return {"alpha": result["alpha_cir"], "theta": result["theta"],
-            "xi": result["xi"], "loglik": result.get("loglik"),
-            "method": f"mle_ub{int(alpha_ub)}"}
+    best_val, best_p = 1e20, None
+    for a0 in [1, 5, 20, 100, 500]:
+        for x0 in [0.1, 0.5, 2.0]:
+            try:
+                res = minimize(neg_ll, [a0, V_mean, x0], method="L-BFGS-B",
+                               bounds=[(0.01, alpha_ub), (1e-6, 10), (0.01, 20)],
+                               options={"maxiter": 2000, "ftol": 1e-10})
+                if res.fun < best_val:
+                    best_val, best_p = res.fun, res.x
+            except Exception:
+                pass
+    if best_p is not None:
+        a, t, x = best_p
+        feller = 2 * a * t > x * x
+        if not feller:
+            x = math.sqrt(2 * a * t * 0.95)
+            x = max(x, 0.01)
+        return {"alpha": round(float(a), 4), "theta": round(float(t), 6),
+                "xi": round(float(x), 4), "loglik": round(float(-best_val), 2),
+                "method": f"mle_ub{int(alpha_ub)}"}
+    return {"alpha": 3.0, "theta": round(V_mean, 6), "xi": 0.3,
+            "loglik": None, "method": f"mle_ub{int(alpha_ub)}_fallback"}
 
 
-def method_log_ou_andrews(V: np.ndarray, dt: float = 1 / 252,
-                           n_sim: int = 30000) -> dict:
-    """Log-OU + Andrews correction: AR(1) on log(RV), Andrews bias fix."""
+def method_log_ou_kendall(V: np.ndarray, dt: float = 1 / 252) -> dict:
+    """Log-OU + Kendall correction: AR(1) on log(RV), analytical bias fix."""
     V = np.maximum(V, 1e-10)
     logV = np.log(V)
     n = len(logV)
@@ -157,7 +151,7 @@ def method_log_ou_andrews(V: np.ndarray, dt: float = 1 / 252,
     rho_ols = float(np.sum(logV_dm[:-1] * logV_dm[1:]) / np.sum(logV_dm[:-1] ** 2))
     rho_ols = float(np.clip(rho_ols, -0.999, 0.999))
 
-    rho_corrected = andrews_median_unbiased_rho(rho_ols, n, n_sim=n_sim, seed=42)
+    rho_corrected = kendall_bias_corrected_rho(rho_ols, n)
     rho_corrected = float(np.clip(rho_corrected, 0.001, 0.9999))
 
     alpha = -math.log(rho_corrected) / dt
@@ -166,14 +160,11 @@ def method_log_ou_andrews(V: np.ndarray, dt: float = 1 / 252,
     # Residual variance → xi
     resid = logV_dm[1:] - rho_corrected * logV_dm[:-1]
     sigma_log = float(np.std(resid, ddof=1))
-    # For OU on log(V): Var(resid) = xi_log^2 * (1-rho^2)/(2*alpha) ... but simpler:
-    # sigma_log^2 = xi_log^2 * dt (approx for small dt)
     xi_log = sigma_log / math.sqrt(dt) if dt > 0 else 0.3
 
     # Convert log-OU params to CIR-equivalent
     sigma_log_stat = float(np.std(logV, ddof=1))
     theta_cir = math.exp(mu_log + 0.5 * sigma_log_stat ** 2)
-    # xi_cir approximation: xi_cir ≈ xi_log * theta_cir (delta method)
     xi_cir = xi_log * math.sqrt(theta_cir)
 
     # Enforce Feller
@@ -188,7 +179,7 @@ def method_log_ou_andrews(V: np.ndarray, dt: float = 1 / 252,
         "rho_corrected": round(rho_corrected, 6),
         "mu_log": round(mu_log, 4),
         "xi_log": round(xi_log, 4),
-        "method": "log_ou_andrews",
+        "method": "log_ou_kendall",
     }
 
 
@@ -384,7 +375,7 @@ def run_experiment(data_dir: str, out_dir: str, pair_name: str = "petroleum"):
             ("moments", lambda V: method_moments(V)),
             ("mle_ub100", lambda V: method_mle(V, alpha_ub=100)),
             ("mle_ub2000", lambda V: method_mle(V, alpha_ub=2000)),
-            ("log_ou_andrews", lambda V: method_log_ou_andrews(V)),
+            ("log_ou_kendall", lambda V: method_log_ou_kendall(V)),
             ("multi_horizon_raw", lambda V: method_multi_horizon(V, use_log=False)),
             ("multi_horizon_log", lambda V: method_multi_horizon(V, use_log=True)),
             ("bayesian_map", lambda V: method_bayesian_map(V)),
@@ -400,14 +391,14 @@ def run_experiment(data_dir: str, out_dir: str, pair_name: str = "petroleum"):
             print(f"    {method_name:25s}: alpha={est.get('alpha', 'N/A'):>8} "
                   f"({elapsed:.2f}s)")
 
-        # Rolling windows (only log_ou_andrews + multi_horizon_log + bayesian)
+        # Rolling windows (only log_ou_kendall + multi_horizon_log + bayesian)
         print(f"  Rolling {window}d windows (step={step}):")
         rolling_results = []
         for start in range(0, len(V_full) - window, step):
             V_win = V_full[start:start + window]
             win_est = {"start_idx": start, "end_idx": start + window}
             for method_name, method_fn in [
-                ("log_ou_andrews", lambda V: method_log_ou_andrews(V, n_sim=10000)),
+                ("log_ou_kendall", lambda V: method_log_ou_kendall(V)),
                 ("multi_horizon_log", lambda V: method_multi_horizon(V, use_log=True)),
                 ("bayesian_map", lambda V: method_bayesian_map(V)),
                 ("moments", lambda V: method_moments(V)),
@@ -422,7 +413,7 @@ def run_experiment(data_dir: str, out_dir: str, pair_name: str = "petroleum"):
         src_results["rolling"] = rolling_results
 
         # Rolling summary
-        for method_name in ["log_ou_andrews", "multi_horizon_log", "bayesian_map", "moments"]:
+        for method_name in ["log_ou_kendall", "multi_horizon_log", "bayesian_map", "moments"]:
             vals = [r[method_name] for r in rolling_results
                     if np.isfinite(r.get(method_name, float("nan")))]
             if vals:
