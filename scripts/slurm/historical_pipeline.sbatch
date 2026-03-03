@@ -9,10 +9,11 @@
 #SBATCH --output=results/slurm/historical_pipeline_%j.out
 #SBATCH --error=results/slurm/historical_pipeline_%j.err
 
-# Historical study pipeline (4 steps):
+# Historical study pipeline (5 steps):
 #   0. Cointegration analysis (full/yearly/monthly)
 #   1. H estimation comparison (Whittle vs log_qv vs seg_sig)
 #   2. Rolling calibration (H + CIR + ESTAR + hedge ratio)
+#   2b. Model validation backtest (forward-simulate from calibrated params)
 #   3. PCA + LHS grid construction
 #   → tar archive
 #
@@ -90,7 +91,7 @@ echo ""
 # Step 0: Cointegration Analysis (full / yearly / monthly)
 # ============================================================
 echo "============================================"
-echo " Step 0/3: Cointegration Analysis"
+echo " Step 0/4: Cointegration Analysis"
 echo "============================================"
 T0_START=$(date +%s)
 
@@ -107,7 +108,7 @@ echo ""
 # Step 1: H Estimation Comparison (Whittle vs log_qv vs seg_sig)
 # ============================================================
 echo "============================================"
-echo " Step 1/3: H Estimation Comparison"
+echo " Step 1/4: H Estimation Comparison"
 echo "============================================"
 T1_START=$(date +%s)
 
@@ -126,7 +127,7 @@ echo ""
 # Step 2: Rolling Calibration (H + CIR + ESTAR + hedge ratio)
 # ============================================================
 echo "============================================"
-echo " Step 2/3: Rolling Calibration"
+echo " Step 2/4: Rolling Calibration"
 echo "============================================"
 T2_START=$(date +%s)
 
@@ -140,10 +141,27 @@ echo "[step2] Calibration done in $((T2_END - T2_START))s"
 echo ""
 
 # ============================================================
+# Step 2b: Model Validation Backtest
+# ============================================================
+echo "============================================"
+echo " Step 2b/4: Model Validation Backtest"
+echo "============================================"
+T2B_START=$(date +%s)
+
+python scripts/historical_backtest.py \
+    --data-dir "${DATA_DIR}" --results-dir "${OUT_DIR}" \
+    --n-eval 200 --n-paths 1000 --seed 42
+
+T2B_END=$(date +%s)
+echo ""
+echo "[step2b] Backtest done in $((T2B_END - T2B_START))s"
+echo ""
+
+# ============================================================
 # Step 3: PCA + LHS Grid Construction
 # ============================================================
 echo "============================================"
-echo " Step 3/3: Grid Construction"
+echo " Step 3/4: Grid Construction"
 echo "============================================"
 T3_START=$(date +%s)
 
@@ -177,6 +195,7 @@ tar -czf "${OUT_DIR}/${TAR_NAME}" \
     "${BASE_DIR}/petroleum/cointegration_monthly.csv" \
     "${BASE_DIR}/petroleum/h_comparison.csv" \
     "${BASE_DIR}/petroleum/calibrations.json" \
+    "${BASE_DIR}/petroleum/backtest.json" \
     "${BASE_DIR}/petroleum/param_grid.json" \
     "${BASE_DIR}/cointegration_summary.json" \
     "${BASE_DIR}/h_comparison_summary.json" \
@@ -201,11 +220,12 @@ echo ""
 echo "============================================"
 echo " Pipeline Complete"
 echo "============================================"
-echo "  Step 0 (cointegration): $((T0_END - T0_START))s"
-echo "  Step 1 (H comparison):  $((T1_END - T1_START))s"
-echo "  Step 2 (calibration):   $((T2_END - T2_START))s"
-echo "  Step 3 (grid):          $((T3_END - T3_START))s"
-echo "  Total:                  ${T_TOTAL}s"
+echo "  Step 0  (cointegration): $((T0_END - T0_START))s"
+echo "  Step 1  (H comparison):  $((T1_END - T1_START))s"
+echo "  Step 2  (calibration):   $((T2_END - T2_START))s"
+echo "  Step 2b (backtest):      $((T2B_END - T2B_START))s"
+echo "  Step 3  (grid):          $((T3_END - T3_START))s"
+echo "  Total:                   ${T_TOTAL}s"
 echo "  Tar:                    ${OUT_DIR}/${TAR_NAME}"
 echo "  Finished:               $(date)"
 echo ""
