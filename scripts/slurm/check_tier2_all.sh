@@ -46,7 +46,8 @@ N_LIST="1 2 3 4"
 ARCH_LIST="alin adnn"
 SEED_LIST="0 1 2 3 4"
 K_LIST="500 1000 1500"
-EXPECTED_EPOCHS=1500
+EXPECTED_EPOCHS_ALIN=1500          # alin: no warm restarts
+EXPECTED_EPOCHS_ADNN=1560          # adnn: 1500 + (3-1)*30 audition epochs
 
 # Counters
 GRAND_OK=0
@@ -145,12 +146,13 @@ for A in ${ARCH_LIST}; do
         F="${RUNS}/${RUN}/tier_T2/level_L1/${HD}/seed_${S}/integrator_exact/N_${N}/arch_${A}/summary.json"
         if [ -f "$F" ]; then
           EPOCHS=$(python3 -c "import json; print(json.load(open('${F}')).get('total_epochs','?'))" 2>/dev/null || echo "?")
-          if [ "${EPOCHS}" = "${EXPECTED_EPOCHS}" ]; then
+          if [ "${A}" = "adnn" ]; then EXP_E=${EXPECTED_EPOCHS_ADNN}; else EXP_E=${EXPECTED_EPOCHS_ALIN}; fi
+          if [ "${EPOCHS}" = "${EXP_E}" ]; then
             COUNT=$((COUNT+1))
             SEC_OK=$((SEC_OK+1))
           else
             SEC_STALE=$((SEC_STALE+1))
-            STALE_LIST+=("  ${A} N=${N} H=${H} seed=${S}  (epochs=${EPOCHS}, expected=${EXPECTED_EPOCHS})")
+            STALE_LIST+=("  ${A} N=${N} H=${H} seed=${S}  (epochs=${EPOCHS}, expected=${EXP_E})")
           fi
         else
           SEC_MISS=$((SEC_MISS+1))
@@ -169,7 +171,7 @@ done
 
 GRAND_OK=$((GRAND_OK+SEC_OK)); GRAND_MISS=$((GRAND_MISS+SEC_MISS)); GRAND_STALE=$((GRAND_STALE+SEC_STALE))
 echo ""
-echo "  Result: ${SEC_OK}/200 complete (expected ${EXPECTED_EPOCHS} epochs)"
+echo "  Result: ${SEC_OK}/200 complete (alin=${EXPECTED_EPOCHS_ALIN}, adnn=${EXPECTED_EPOCHS_ADNN} epochs)"
 if [ ${SEC_STALE} -gt 0 ]; then
   echo -e "  ${YELLOW}Stale: ${SEC_STALE} results with wrong epoch count (prior round?)${NC}"
   for item in "${STALE_LIST[@]}"; do echo -e "  $(warn) ${item}"; done
@@ -220,30 +222,30 @@ for K in ${K_LIST}; do
       FILT_MISS_PRE+=("  K=${K} seed=${S} oracle    (${STATUS})")
     fi
 
-    # Standard training
+    # Standard training (adnn — expected 1560 with warm restarts)
     F="${RUNS}/${FRUN}/tier_T2/level_L1/H_0p25/seed_${S}/integrator_exact/N_4/arch_adnn/summary.json"
     if [ -f "$F" ]; then
       EPOCHS=$(python3 -c "import json; print(json.load(open('${F}')).get('total_epochs','?'))" 2>/dev/null || echo "?")
-      if [ "${EPOCHS}" = "${EXPECTED_EPOCHS}" ]; then
+      if [ "${EPOCHS}" = "${EXPECTED_EPOCHS_ADNN}" ]; then
         STD_TRN=$((STD_TRN+1)); FILT_TRN_OK=$((FILT_TRN_OK+1))
       else
         FILT_TRN_STALE=$((FILT_TRN_STALE+1))
-        FILT_STALE_TRN+=("  K=${K} seed=${S} standard  (epochs=${EPOCHS})")
+        FILT_STALE_TRN+=("  K=${K} seed=${S} standard  (epochs=${EPOCHS}, expected=${EXPECTED_EPOCHS_ADNN})")
       fi
     else
       FILT_TRN_MISS=$((FILT_TRN_MISS+1))
       FILT_MISS_TRN+=("  K=${K} seed=${S} standard")
     fi
 
-    # Oracle training
+    # Oracle training (adnn — expected 1560 with warm restarts)
     F="${RUNS}/${FRUN}/tier_T2/level_L1/H_0p25/seed_${S}/integrator_exact/N_4/arch_adnn_oracle/summary.json"
     if [ -f "$F" ]; then
       EPOCHS=$(python3 -c "import json; print(json.load(open('${F}')).get('total_epochs','?'))" 2>/dev/null || echo "?")
-      if [ "${EPOCHS}" = "${EXPECTED_EPOCHS}" ]; then
+      if [ "${EPOCHS}" = "${EXPECTED_EPOCHS_ADNN}" ]; then
         ORA_TRN=$((ORA_TRN+1)); FILT_TRN_OK=$((FILT_TRN_OK+1))
       else
         FILT_TRN_STALE=$((FILT_TRN_STALE+1))
-        FILT_STALE_TRN+=("  K=${K} seed=${S} oracle    (epochs=${EPOCHS})")
+        FILT_STALE_TRN+=("  K=${K} seed=${S} oracle    (epochs=${EPOCHS}, expected=${EXPECTED_EPOCHS_ADNN})")
       fi
     else
       FILT_TRN_MISS=$((FILT_TRN_MISS+1))
