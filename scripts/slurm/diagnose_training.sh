@@ -284,26 +284,27 @@ printf "  %-6s %-3s %-8s %-12s %-12s %-12s\n" "Arch" "N" "Count" "Avg(h)" "Min(h
 printf "  %-6s %-3s %-8s %-12s %-12s %-12s\n" "----" "---" "-----" "------" "------" "------"
 
 for A in $ARCH_LIST; do
+  if [ "$A" = "adnn" ]; then EXP_E=$EXPECTED_EPOCHS_ADNN; else EXP_E=$EXPECTED_EPOCHS_ALIN; fi
   for N in $N_LIST; do
     python3 -c "
-import json, os, glob
+import json, os, sys
+arch, n_val, runs, run_id, exp_ep = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
 times = []
 for H in ['0.125','0.25','0.375','0.5','0.75']:
     HD = 'H_' + H.replace('.','p')
     for S in range(5):
-        f = '${RUNS}/${RUN}/tier_T2/level_L1/' + HD + f'/seed_{S}/integrator_exact/N_${N}/arch_${A}/summary.json'
+        f = f'{runs}/{run_id}/tier_T2/level_L1/{HD}/seed_{S}/integrator_exact/N_{n_val}/arch_{arch}/summary.json'
         if os.path.isfile(f):
             d = json.load(open(f))
             el = d.get('elapsed_seconds', d.get('elapsed'))
             ep = d.get('total_epochs')
-            exp = $EXPECTED_EPOCHS_ADNN if '${A}' == 'adnn' else $EXPECTED_EPOCHS_ALIN
-            if isinstance(el, (int,float)) and ep == exp:
+            if isinstance(el, (int,float)) and ep == exp_ep:
                 times.append(el / 3600)
 if times:
-    print(f'  ${A:<6s} ${N:<3s} {len(times):<8d} {sum(times)/len(times):<12.1f} {min(times):<12.1f} {max(times):<12.1f}')
+    print(f'  {arch:<6s} {n_val:<3s} {len(times):<8d} {sum(times)/len(times):<12.1f} {min(times):<12.1f} {max(times):<12.1f}')
 else:
-    print(f'  ${A:<6s} ${N:<3s} {\"0\":<8s} {\"—\":<12s} {\"—\":<12s} {\"—\":<12s}')
-" 2>/dev/null
+    print(f'  {arch:<6s} {n_val:<3s} {\"0\":<8s} {\"\u2014\":<12s} {\"\u2014\":<12s} {\"\u2014\":<12s}')
+" "$A" "$N" "$RUNS" "$RUN" "$EXP_E" 2>/dev/null
   done
 done
 

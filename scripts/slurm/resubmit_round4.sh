@@ -12,16 +12,23 @@
 #   - 6 CPUs, low memory, no contention
 #   - Smaller jobs = faster queue scheduling
 #
-# Resource table (5 concurrent tasks):
-#   ┌──────┬───┬───────┬──────────┬─────────────────────────┐
-#   │ Arch │ N │ Mem   │ Walltime │ Reasoning               │
-#   ├──────┼───┼───────┼──────────┼─────────────────────────┤
-#   │ alin │ * │ 16G   │ 6h       │ Linear model, fast      │
-#   │ adnn │ 1 │ 24G   │ 16h      │ Small logsig dim        │
-#   │ adnn │ 2 │ 32G   │ 16h      │ Moderate logsig dim     │
-#   │ adnn │ 3 │ 40G   │ 24h      │ 14h timeout in Round 3  │
-#   │ adnn │ 4 │ 50G   │ 24h      │ Partial success at 24h  │
-#   └──────┴───┴───────┴──────────┴─────────────────────────┘
+# Resource table (5 concurrent tasks) — Round 5 (post Bus-error diagnosis):
+#   Round 4 had 72 Bus errors across ALL memory levels (16G-50G).
+#   Root cause: 5 concurrent seeds × ~8GB features each exceeded cgroup limits.
+#   Fix: scale memory by N (logsig dim drives feature size), roughly 2× Round 4.
+#
+#   ┌──────┬───┬───────┬──────────┬──────────────────────────────────┐
+#   │ Arch │ N │ Mem   │ Walltime │ Reasoning                        │
+#   ├──────┼───┼───────┼──────────┼──────────────────────────────────┤
+#   │ alin │ 1 │ 32G   │ 10h      │ 5 seeds × small logsig           │
+#   │ alin │ 2 │ 40G   │ 10h      │ 5 seeds × moderate logsig        │
+#   │ alin │ 3 │ 56G   │ 10h      │ 5 seeds × larger logsig          │
+#   │ alin │ 4 │ 72G   │ 10h      │ 5 seeds × full logsig dim        │
+#   │ adnn │ 1 │ 40G   │ 16h      │ alin baseline + DNN overhead     │
+#   │ adnn │ 2 │ 56G   │ 16h      │ alin baseline + DNN overhead     │
+#   │ adnn │ 3 │ 80G   │ 24h      │ alin baseline + DNN overhead     │
+#   │ adnn │ 4 │ 96G   │ 24h      │ alin baseline + DNN overhead     │
+#   └──────┴───┴───────┴──────────┴──────────────────────────────────┘
 #
 # Jobs submitted:
 #   Main training: 8 combos × 5 H = 40 jobs (5 seeds each)
@@ -87,13 +94,19 @@ echo ""
 get_mem() {
   local ARCH=$1 N=$2
   case "${ARCH}" in
-    alin) echo "24G" ;;
+    alin)
+      case "${N}" in
+        1) echo "32G" ;;
+        2) echo "40G" ;;
+        3) echo "56G" ;;
+        4) echo "72G" ;;
+      esac ;;
     adnn)
       case "${N}" in
-        1) echo "24G" ;;
-        2) echo "32G" ;;
-        3) echo "40G" ;;
-        4) echo "50G" ;;
+        1) echo "40G" ;;
+        2) echo "56G" ;;
+        3) echo "80G" ;;
+        4) echo "96G" ;;
       esac ;;
   esac
 }
@@ -101,7 +114,7 @@ get_mem() {
 get_time() {
   local ARCH=$1 N=$2
   case "${ARCH}" in
-    alin) echo "06:00:00" ;;
+    alin) echo "10:00:00" ;;
     adnn)
       case "${N}" in
         1) echo "16:00:00" ;;
