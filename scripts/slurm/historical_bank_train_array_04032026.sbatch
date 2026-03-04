@@ -1,0 +1,82 @@
+#!/bin/bash
+#SBATCH --job-name=hb-trn
+#SBATCH --partition=cpu
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=24G
+#SBATCH --time=24:00:00
+#SBATCH --output=results/slurm/hb_%A_%a.out
+#SBATCH --error=results/slurm/hb_%A_%a.err
+
+# Historical bank — single (grid_point, seed) per array task.
+# adnn N=4, 1500 epochs + warm restarts.
+# Submitted by resubmit_historical_bank_04032026.sh.
+#
+# Resources: 4 CPUs, 24G, 24h — conservative for single adnn N=4 seed.
+# Previous job ran 20 concurrent in 24h and completed 0/150.
+
+set -euo pipefail
+
+# --- HPC environment ---
+WS_NAME=${WS_NAME:-thesis}
+PROJECT_DIR="$(ws_find ${WS_NAME})/thesis-empirical"
+cd "${PROJECT_DIR}"
+module load "$(cat .compiler_module)"
+module load "$(cat .python_module)"
+source venv/bin/activate
+
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export NUMEXPR_NUM_THREADS=1
+
+# --- Configuration ---
+CONFIG_DIR=${CONFIG_DIR:-config/historical_bank_configs}
+TASKLIST=${TASKLIST:?ERROR: set TASKLIST}
+WINDOWS=${WINDOWS:-5,20,50}
+HIDDEN=${HIDDEN:-64}
+
+# Read this task's (IDX, H, SEED) from the task list
+LINE=$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "${TASKLIST}")
+IDX=$(echo "$LINE" | awk '{print $1}')
+H=$(echo "$LINE" | awk '{print $2}')
+SEED=$(echo "$LINE" | awk '{print $3}')
+
+if [ -z "$IDX" ] || [ -z "$H" ] || [ -z "$SEED" ]; then
+  echo "ERROR: could not parse task ${SLURM_ARRAY_TASK_ID} from ${TASKLIST}"
+  echo "LINE='${LINE}'"
+  exit 1
+fi
+
+CONFIG_PATH="${CONFIG_DIR}/gp_${IDX}.yaml"
+if [ ! -f "$CONFIG_PATH" ]; then
+  echo "ERROR: config not found: ${CONFIG_PATH}"
+  exit 1
+fi
+
+echo "============================================"
+echo " hb  gp_${IDX}  H=${H}  seed=${SEED}"
+echo " array_task=${SLURM_ARRAY_TASK_ID}"
+echo " config=${CONFIG_PATH}"
+echo " node=$(hostname)"
+echo " started=$(date)"
+echo "============================================"
+
+python scripts/phase2_train.py \
+  --config "${CONFIG_PATH}" \
+  --tier T2 \
+  --level L1 \
+  --integrator exact \
+  --H "${H}" \
+  --seed "${SEED}" \
+  --N 4 \
+  --arch adnn \
+  --windows "${WINDOWS}" \
+  --hidden "${HIDDEN}" \
+  --num-epochs 1500 \
+  --run-id "hist_bank_gp${IDX}" \
+  --device cpu \
+  --force
+
+echo "[hb] gp_${IDX} seed=${SEED} completed $(date)"
