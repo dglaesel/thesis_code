@@ -6,13 +6,13 @@
 # Download and open in Python/pandas/Excel for analysis.
 
 RUN_ID=${1:-20260301_141024}
-BASE="results/phase2/runs/${RUN_ID}/tier_T2/level_L1"
-OUT="results/tier2_results_summary_${RUN_ID}.csv"
+export BASE="results/phase2/runs/${RUN_ID}/tier_T2/level_L1"
+export OUT="results/tier2_results_summary_${RUN_ID}.csv"
 
-H_LIST="0.125 0.25 0.375 0.5 0.75"
-N_LIST="1 2 3 4"
-SEED_LIST="0 1 2 3 4"
-ARCH_LIST="alin adnn"
+export H_LIST="0.125 0.25 0.375 0.5 0.75"
+export N_LIST="1 2 3 4"
+export SEED_LIST="0 1 2 3 4"
+export ARCH_LIST="alin adnn"
 
 echo "[collect] Scanning ${BASE} ..."
 
