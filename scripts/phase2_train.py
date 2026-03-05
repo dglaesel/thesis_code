@@ -81,6 +81,8 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--oracle", action="store_true",
                     help="Use 3D oracle features (t, Z_t, V_t). Requires --tier T2.")
     p.add_argument("--force", action="store_true", help="Overwrite existing run directory contents.")
+    p.add_argument("--preload", action="store_true",
+                    help="Preload memmapped features into RAM. Faster I/O but needs more memory.")
     return p.parse_args()
 
 
@@ -774,7 +776,21 @@ def main() -> None:
         train_sub_idx = np.sort(_perm[_n_val:])
     _n_test = len(data["test_idx"]) if data["mode"] == "index" else int(data["test_feats"].shape[0])
     print(f"[phase2_train] train/val/test sizes: {len(train_sub_idx)}/{len(val_idx)}/{_n_test}")
-    print("[phase2_train] loaded via memmap")
+
+    # --- Preload: copy memmapped arrays into RAM for faster random access ---
+    if args.preload and data["mode"] == "index":
+        import gc
+        _t_pre = time.time()
+        data["pool_feats"] = np.array(data["pool_feats"])
+        data["pool_z"] = np.array(data["pool_z"])
+        for i, wf in enumerate(window_feats_list):
+            window_feats_list[i] = np.array(wf)
+        gc.collect()
+        _gb = (data["pool_feats"].nbytes + data["pool_z"].nbytes +
+               sum(w.nbytes for w in window_feats_list)) / 1e9
+        print(f"[phase2_train] preloaded {_gb:.1f} GB into RAM in {time.time()-_t_pre:.0f}s")
+    else:
+        print("[phase2_train] loaded via memmap")
 
     # Policy input dimension: prefix + windows
     logsig_dims = LOGSIG_DIMS_3D if oracle else LOGSIG_DIMS

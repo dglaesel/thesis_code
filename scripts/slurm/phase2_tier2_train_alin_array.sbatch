@@ -4,17 +4,19 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=2
-#SBATCH --mem=8G
-#SBATCH --time=12:00:00
+#SBATCH --mem=12G
+#SBATCH --time=04:00:00
 #SBATCH --output=results/slurm/alin_%A_%a.out
 #SBATCH --error=results/slurm/alin_%A_%a.err
 
 # Single alin seed per array task.
 # Submitted by resubmit_alin.sh — reads (H, N, seed) from TASKLIST.
 #
-# Resources: 2 CPUs, 8G, 12h — very conservative for a linear model.
-# Previous rounds failed at 6h with 5 concurrent seeds sharing 6 CPUs.
-# 12h for a single seed should be more than enough.
+# Resources: 2 CPUs, 12G (default, overridden per-N by resubmit_alin.sh), 4h.
+# --preload copies memmapped features into RAM, eliminating Lustre random I/O.
+# Preloaded sizes (M=131072, K=500, d=2, 3 windows, fp32):
+#   N=1: ~2.2 GB   N=2: ~3.2 GB   N=3: ~5.1 GB   N=4: ~8.1 GB
+# Walltime 4h is conservative (most finish <1h with preload).
 
 set -euo pipefail
 
@@ -72,6 +74,7 @@ python scripts/phase2_train.py \
   --feature-run-id "${FEATURE_RUN_ID}" \
   --device cpu \
   --force \
+  --preload \
   --num-epochs 1500
 
 echo "[alin] H=${H} N=${N} seed=${SEED} completed $(date)"
