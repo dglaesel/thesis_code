@@ -97,6 +97,19 @@ def _resolve_device(device_arg: str) -> torch.device:
     return torch.device(device_arg)
 
 
+def _drop_page_cache(path: str) -> None:
+    """Advise kernel to evict cached pages for a file (Linux only)."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            size = os.fstat(fd).st_size
+            os.posix_fadvise(fd, 0, size, os.POSIX_FADV_DONTNEED)
+        finally:
+            os.close(fd)
+    except (OSError, AttributeError):
+        pass  # non-Linux or permission issue
+
+
 def _load_memmap_checked(
     path: str,
     *,
@@ -109,6 +122,8 @@ def _load_memmap_checked(
         raise FileNotFoundError(f"Missing {name} file: {path}")
     mm = None if preload else "r"
     arr = np.load(path, mmap_mode=mm, allow_pickle=False)
+    if preload:
+        _drop_page_cache(path)
     if arr.ndim != expected_ndim:
         raise ValueError(f"{name} ndim mismatch: expected {expected_ndim}, got {arr.ndim} for {path}")
     if arr.dtype != expected_dtype:

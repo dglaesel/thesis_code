@@ -8,9 +8,10 @@
 # - 1 seed per task, max 15 concurrent per array
 #
 # Per-N memory: preloaded arrays (M=131072, K=500, d=2, 3 windows, fp32)
-# + ~50% headroom for page cache, Python overhead, torch tensors.
-#   N=1: ~2.2 GB → 4G      N=2: ~3.2 GB → 6G
-#   N=3: ~5.1 GB → 8G      N=4: ~8.1 GB → 12G
+# + headroom for Python/torch overhead (~2 GB).
+# posix_fadvise(DONTNEED) drops page cache after each file load.
+#   N=1: ~2.2 GB → 6G      N=2: ~3.2 GB → 8G
+#   N=3: ~5.1 GB → 10G     N=4: ~8.1 GB → 14G
 #
 # Dry-run:  DRY=1 bash scripts/slurm/resubmit_alin.sh RUN_ID
 
@@ -85,12 +86,12 @@ for N in ${N_LIST}; do
 
   LAST=$((SUBMIT - 1))
 
-  # Per-N resource allocation (preloaded arrays + 50% headroom)
+  # Per-N resource allocation (preloaded arrays + overhead)
   case $N in
-    1) MEM="4G" ;;
-    2) MEM="6G" ;;
-    3) MEM="8G" ;;
-    4) MEM="12G" ;;
+    1) MEM="6G" ;;
+    2) MEM="8G" ;;
+    3) MEM="10G" ;;
+    4) MEM="14G" ;;
   esac
 
   JOB=$(sbatch --parsable \

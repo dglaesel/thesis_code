@@ -4,7 +4,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=2
-#SBATCH --mem=12G
+#SBATCH --mem=14G
 #SBATCH --time=04:00:00
 #SBATCH --output=results/slurm/alin_%A_%a.out
 #SBATCH --error=results/slurm/alin_%A_%a.err

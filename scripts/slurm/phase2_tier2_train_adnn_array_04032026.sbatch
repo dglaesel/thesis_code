@@ -79,6 +79,7 @@ python scripts/phase2_train.py \
   --feature-run-id "${FEATURE_RUN_ID}" \
   --device cpu \
   --force \
+  --preload \
   --num-epochs 1500
 
 echo "[adnn] N=${N} H=${H} seed=${SEED} completed $(date)"
