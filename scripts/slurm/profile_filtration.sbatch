@@ -4,7 +4,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
-#SBATCH --mem=60G
+#SBATCH --mem=100G
 #SBATCH --time=48:00:00
 #SBATCH --output=results/slurm/filt_prof_%j.out
 #SBATCH --error=results/slurm/filt_prof_%j.err
