@@ -11,7 +11,8 @@
 # Profiled runtimes (--preload, 1500 epochs):
 #   H=0.5:    N=1: 33min  N=2: 29min  N=3: 40min  N=4: 59min
 #   H=0.125:  N=1: 64min  N=2: 58min  N=3: 67min  N=4: 77min
-#   → worst case ~1h17. Using 6h walltime (4.7x margin).
+#   → worst case ~1h17. Using 16h walltime (generous margin).
+#   Note: alin profiled at 13-20min but timed out at 8h for some N=3/4 combos.
 #
 # Profiled cgroup peaks:
 #   N=1: 11.6 GB   N=2: 12.0 GB   N=3: 12.9 GB   N=4: 13.0 GB
@@ -38,7 +39,7 @@ SEED_LIST="0 1 2 3 4"
 EXPECTED_EPOCHS=1560
 
 MEM="18G"
-TIME="06:00:00"
+TIME="16:00:00"
 
 h_dir() { echo "H_$(echo "$1" | sed 's/\./p/')"; }
 
@@ -125,6 +126,12 @@ echo "  Total to submit:  ${GRAND_SUBMIT}"
 echo "  Resources:        ${MEM}, ${TIME} per task"
 echo "  Throttle:         max 10 concurrent per N"
 echo "  Chain:            N=1 → N=2 → N=3 → N=4"
+if [ -n "$PREV_JOB" ]; then
+  echo ""
+  echo "  Last job ID: ${PREV_JOB}"
+  echo "  Chain alin after adnn:"
+  echo "    bash scripts/slurm/resubmit_alin.sh ${RUN_ID} ${PREV_JOB}"
+fi
 
 if [ "$DRY" = "1" ]; then
   echo ""

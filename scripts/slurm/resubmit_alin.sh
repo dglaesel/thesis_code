@@ -1,6 +1,7 @@
 #!/bin/bash
 # Resubmit all missing/stale alin training as single-seed array tasks.
-# Usage: bash scripts/slurm/resubmit_alin.sh RUN_ID
+# Usage: bash scripts/slurm/resubmit_alin.sh RUN_ID [AFTER_JOB]
+#   AFTER_JOB — optional job ID to wait for before starting (e.g. last adnn array)
 #
 # - Scans all 100 alin combos (5H × 4N × 5seed)
 # - Skips combos with summary.json showing 1500 epochs
@@ -15,7 +16,8 @@
 
 set -euo pipefail
 
-RUN_ID=${1:?Usage: resubmit_alin.sh RUN_ID}
+RUN_ID=${1:?Usage: resubmit_alin.sh RUN_ID [AFTER_JOB]}
+AFTER_JOB=${2:-}
 DRY=${DRY:-0}
 
 # Ensure we're in the project root
@@ -87,13 +89,25 @@ for N in ${N_LIST}; do
   # Uniform 14G — profiled cgroup peaks: N=1 10.9, N=2 11.0, N=3 11.0, N=4 11.3 GB
   MEM="14G"
 
+  # First alin array waits for AFTER_JOB (if set), subsequent arrays are independent
+  DEP_FLAG=""
+  if [ -n "$AFTER_JOB" ]; then
+    DEP_FLAG="--dependency=afterany:${AFTER_JOB}"
+    AFTER_JOB=""  # only apply to first submitted array
+  fi
+
   JOB=$(sbatch --parsable \
     --array=0-${LAST}%15 \
     --mem="${MEM}" \
+    ${DEP_FLAG} \
     --export=ALL,RUN_ID="${RUN_ID}",TASKLIST="${TASKLIST}" \
     scripts/slurm/phase2_tier2_train_alin_array.sbatch)
 
-  echo "         → job ${JOB}  (${SUBMIT} tasks, ${MEM}, max 15)"
+  if [ -n "$DEP_FLAG" ]; then
+    echo "         → job ${JOB}  (${SUBMIT} tasks, ${MEM}, max 15, waits for dependency)"
+  else
+    echo "         → job ${JOB}  (${SUBMIT} tasks, ${MEM}, max 15)"
+  fi
 done
 
 echo ""
