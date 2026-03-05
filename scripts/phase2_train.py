@@ -103,10 +103,12 @@ def _load_memmap_checked(
     expected_ndim: int,
     expected_dtype: np.dtype,
     name: str,
+    preload: bool = False,
 ) -> np.ndarray:
     if not os.path.exists(path):
         raise FileNotFoundError(f"Missing {name} file: {path}")
-    arr = np.load(path, mmap_mode="r", allow_pickle=False)
+    mm = None if preload else "r"
+    arr = np.load(path, mmap_mode=mm, allow_pickle=False)
     if arr.ndim != expected_ndim:
         raise ValueError(f"{name} ndim mismatch: expected {expected_ndim}, got {arr.ndim} for {path}")
     if arr.dtype != expected_dtype:
@@ -548,6 +550,7 @@ def _load_data_views(
     K: int,
     windows: list[int] | None = None,
     expected_feature_dim: int | None = None,
+    preload: bool = False,
 ) -> dict:
     tag = dtype_tag(feature_dtype)
     if split_mode == "index":
@@ -556,12 +559,14 @@ def _load_data_views(
             expected_ndim=3,
             expected_dtype=feature_dtype,
             name="feature pool",
+            preload=preload,
         )
         z_mm = _load_memmap_checked(
             os.path.join(feature_dir, "pool_Z_fp32.npy"),
             expected_ndim=2,
             expected_dtype=np.dtype(np.float32),
             name="spread pool",
+            preload=preload,
         )
         _validate_feature_shape(feats_mm, K=K, m_max=m_max, expected_dim=expected_feature_dim)
         _validate_z_shape(z_mm, K=K)
@@ -598,6 +603,7 @@ def _load_data_views(
                     expected_ndim=3,
                     expected_dtype=feature_dtype,
                     name=f"window-{w} feature pool",
+                    preload=preload,
                 )
                 pool_window_feats.append(wpool)
 
@@ -745,6 +751,7 @@ def main() -> None:
 
     # For oracle, expected feature dim comes from 3D logsig table
     expected_feat_dim = LOGSIG_DIMS_3D[m_max] if oracle else None
+    preload = getattr(args, "preload", False) and split_mode == "index"
     data = _load_data_views(
         feature_dir=feature_dir,
         split_mode=split_mode,
@@ -753,6 +760,7 @@ def main() -> None:
         K=params.K,
         windows=windows or None,
         expected_feature_dim=expected_feat_dim,
+        preload=preload,
     )
 
     # Extract window feature pools and norm stats from loaded data
@@ -777,18 +785,10 @@ def main() -> None:
     _n_test = len(data["test_idx"]) if data["mode"] == "index" else int(data["test_feats"].shape[0])
     print(f"[phase2_train] train/val/test sizes: {len(train_sub_idx)}/{len(val_idx)}/{_n_test}")
 
-    # --- Preload: copy memmapped arrays into RAM for faster random access ---
-    if args.preload and data["mode"] == "index":
-        import gc
-        _t_pre = time.time()
-        data["pool_feats"] = np.array(data["pool_feats"])
-        data["pool_z"] = np.array(data["pool_z"])
-        for i, wf in enumerate(window_feats_list):
-            window_feats_list[i] = np.array(wf)
-        gc.collect()
+    if preload:
         _gb = (data["pool_feats"].nbytes + data["pool_z"].nbytes +
                sum(w.nbytes for w in window_feats_list)) / 1e9
-        print(f"[phase2_train] preloaded {_gb:.1f} GB into RAM in {time.time()-_t_pre:.0f}s")
+        print(f"[phase2_train] preloaded {_gb:.1f} GB into RAM (no mmap)")
     else:
         print("[phase2_train] loaded via memmap")
 
