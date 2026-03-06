@@ -120,13 +120,13 @@ fi
 
 LAST=$((TOTAL - 1))
 JOB=$(sbatch --parsable \
-  --array=0-${LAST}%30 \
+  --array=0-${LAST} \
   --export=ALL,TASKLIST="${TASKLIST}" \
   scripts/slurm/historical_bank_train_array_04032026.sbatch)
 
 echo "[submit] Array job: ${JOB}"
 echo "         Tasks:     ${TOTAL} (indices 0..${LAST})"
-echo "         Max concurrent: 30"
+echo "         Max concurrent: unlimited"
 echo "         Walltime:  60:00:00 per task"
 echo ""
 echo "  Monitor:  squeue -u \$USER | grep ${JOB}"
