@@ -36,6 +36,7 @@ from src.phase2_core import (
     simulate_tier2_spread_paths,
 )
 from src.policy import DNNPolicy, LinearPolicy
+from src.risk_overlay import get_overlay, OVERLAYS
 
 
 # ---------------------------------------------------------------------------
@@ -461,6 +462,7 @@ def walk_forward_backtest(
     windows: list[int] | None = None,
     hidden: int = 64,
     base_seed: int = 0,
+    overlay_name: str = "none",
 ) -> dict:
     """Walk-forward backtest: simulate-train, real-test over *n_windows* windows.
 
@@ -489,6 +491,7 @@ def walk_forward_backtest(
         V0=estimates.theta_cir,
     )
 
+    overlay = get_overlay(overlay_name)
     results_by_window = []
 
     for w_idx in range(n_windows):
@@ -499,6 +502,10 @@ def walk_forward_backtest(
 
         if K_test < 5:
             continue
+
+        # --- Risk overlay ---
+        decision = overlay.evaluate(spread, start)
+        overlay_sizing = decision.sizing
 
         # Build params for real test evaluation
         test_params = Phase2Params(
@@ -520,31 +527,11 @@ def walk_forward_backtest(
         # Reshape test data for rollout
         z_np = z_test.reshape(1, -1).astype(np.float64)
 
-        # --- Baselines on real data ---
+        # --- No-trade baseline (always computed, overlay-independent) ---
         def no_trade_rule(_k, _z, _q):
             return np.zeros_like(_q)
 
         j_nt, _ = rollout_baseline_rule(Z=z_np, params=test_params, control_rule=no_trade_rule)
-
-        def ou_rule(_k, z_k, q, cz=1.0, cq=0.5):
-            return -cz * (z_k - estimates.mu_estar) - cq * q
-
-        j_ou, _ = rollout_baseline_rule(Z=z_np, params=test_params, control_rule=ou_rule)
-
-        z_std = max(estimates.z_std, 1e-8)
-        _mu = estimates.z_mean
-        _v_bar = test_params.v_bar
-        _dt = test_params.T / test_params.K
-
-        def zscore_rule(_k, z_k, q, entry=1.5, exit_=0.5):
-            score = (z_k - _mu) / z_std
-            target = np.where(
-                np.abs(score) >= entry, -np.sign(score),
-                np.where(np.abs(score) <= exit_, 0.0, q),
-            )
-            return np.clip((target - q) / _dt, -_v_bar, _v_bar)
-
-        j_zs, _ = rollout_baseline_rule(Z=z_np, params=test_params, control_rule=zscore_rule)
 
         window_result = {
             "window": w_idx,
@@ -552,9 +539,62 @@ def walk_forward_backtest(
             "end": end,
             "K": K_test,
             "J_no_trade": float(j_nt.mean()),
-            "J_ou_linear": float(j_ou.mean()),
-            "J_zscore": float(j_zs.mean()),
+            "overlay_trade": decision.trade,
+            "overlay_sizing": decision.sizing,
+            "overlay_info": decision.info,
         }
+
+        # If overlay blocks this window, skip all active strategies
+        if not decision.trade:
+            window_result["J_ou_linear"] = float(j_nt.mean())
+            window_result["J_zscore"] = float(j_nt.mean())
+            window_result["J_signature"] = float(j_nt.mean())
+            print(f"[historical] window {w_idx}: BLOCKED by overlay "
+                  f"({overlay_name}, {decision.info})")
+            results_by_window.append(window_result)
+            continue
+
+        # Apply sizing: scale v_bar for active strategies
+        effective_v_bar = float(config["v_bar"]) * overlay_sizing
+        sized_params = Phase2Params(
+            sigma_min=0.0, delta_sigma=0.0, beta=1.0,
+            kappa0=estimates.kappa0_estar,
+            delta_kappa=estimates.delta_kappa_estar,
+            gamma_k=estimates.gamma_estar,
+            mu=estimates.mu_estar,
+            T=K_test / 252.0,
+            K=K_test,
+            alpha=float(config["alpha"]),
+            phi=float(config["phi"]),
+            eta=float(config.get("eta", 0.0)),
+            c=float(config.get("c", 0.0)),
+            v_bar=effective_v_bar,
+            Q0=0.0,
+        )
+
+        # --- Baselines on real data (with overlay-scaled v_bar) ---
+        def ou_rule(_k, z_k, q, cz=1.0, cq=0.5):
+            return -cz * (z_k - estimates.mu_estar) - cq * q
+
+        j_ou, _ = rollout_baseline_rule(Z=z_np, params=sized_params, control_rule=ou_rule)
+
+        z_std = max(estimates.z_std, 1e-8)
+        _mu = estimates.z_mean
+        _v_bar_eff = effective_v_bar
+        _dt = sized_params.T / sized_params.K
+
+        def zscore_rule(_k, z_k, q, entry=1.5, exit_=0.5):
+            score = (z_k - _mu) / z_std
+            target = np.where(
+                np.abs(score) >= entry, -np.sign(score),
+                np.where(np.abs(score) <= exit_, 0.0, q),
+            )
+            return np.clip((target - q) / _dt, -_v_bar_eff, _v_bar_eff)
+
+        j_zs, _ = rollout_baseline_rule(Z=z_np, params=sized_params, control_rule=zscore_rule)
+
+        window_result["J_ou_linear"] = float(j_ou.mean())
+        window_result["J_zscore"] = float(j_zs.mean())
 
         # --- Signature policy: simulate, train, evaluate ---
         sim_params = Phase2Params(
@@ -601,13 +641,12 @@ def walk_forward_backtest(
                 seed=window_seed + 999,
             )
 
-            # Evaluate trained policy on real test data
+            # Evaluate trained policy on real test data (with overlay-scaled v_bar)
             z_test_torch = torch.from_numpy(z_np)
             dim_n = LOGSIG_DIMS[N]
             test_prefix, test_wfeats, _ = _compute_multiscale_features(
-                z_test_torch, test_params.T, K_test, m_max, N, windows,
+                z_test_torch, sized_params.T, K_test, m_max, N, windows,
             )
-            # Use training norm stats for test normalization
             test_features = _assemble_features(
                 test_prefix, test_wfeats, norm_stats, dim_n,
             )
@@ -615,7 +654,7 @@ def walk_forward_backtest(
             with torch.no_grad():
                 j_sig, _ = rollout_objective(
                     Z=z_test_torch, features=test_features,
-                    policy=policy, params=test_params,
+                    policy=policy, params=sized_params,
                 )
             window_result["J_signature"] = float(j_sig.mean())
 
@@ -631,6 +670,7 @@ def walk_forward_backtest(
         "N": N,
         "arch": arch,
         "windows": windows,
+        "overlay": overlay_name,
         "results": results_by_window,
     }
 
@@ -662,6 +702,10 @@ def _parse_args():
                     help="DNN hidden layer width.")
     p.add_argument("--seed", type=int, default=0,
                     help="Base random seed (consistent with production seed grid).")
+    p.add_argument("--overlay", type=str, default="none",
+                    choices=list(OVERLAYS.keys()) + ["all"],
+                    help="Risk overlay variant: none (A), rho_gate (B), "
+                         "streamlined (C), or 'all' to run all three.")
     return p.parse_args()
 
 
@@ -723,44 +767,52 @@ def main():
 
     # Step 5-7: Walk-forward backtest
     windows = sorted(int(w) for w in args.windows.split(",")) if args.windows else []
-    print(f"[historical] Running walk-forward backtest ({args.n_windows} windows), "
-          f"N={args.N}, arch={args.arch}, ms_windows={windows}")
-    bt_results = walk_forward_backtest(
-        spread, estimates, config, n_windows=args.n_windows,
-        train_sim_M=args.train_sim_M, train_epochs=args.train_epochs,
-        N=args.N, arch=args.arch, windows=windows, hidden=args.hidden,
-        base_seed=args.seed,
-    )
 
-    # Compute aggregate metrics
-    if bt_results["results"]:
-        j_ou = [w["J_ou_linear"] for w in bt_results["results"]]
-        j_zs = [w["J_zscore"] for w in bt_results["results"]]
-        j_nt = [w["J_no_trade"] for w in bt_results["results"]]
-        j_sig = [w["J_signature"] for w in bt_results["results"] if w.get("J_signature") is not None]
-        bt_results["aggregate"] = {
-            "J_ou_linear_mean": float(np.mean(j_ou)),
-            "J_zscore_mean": float(np.mean(j_zs)),
-            "J_no_trade_mean": float(np.mean(j_nt)),
-            "lo_sharpe_ou": lo_corrected_sharpe(np.array(j_ou)),
-            "lo_sharpe_zscore": lo_corrected_sharpe(np.array(j_zs)),
-            "deflated_sharpe_ou": deflated_sharpe(
-                lo_corrected_sharpe(np.array(j_ou)), len(j_ou),
-            ),
-        }
-        if j_sig:
-            bt_results["aggregate"]["J_signature_mean"] = float(np.mean(j_sig))
-            bt_results["aggregate"]["lo_sharpe_signature"] = lo_corrected_sharpe(np.array(j_sig))
-            bt_results["aggregate"]["deflated_sharpe_signature"] = deflated_sharpe(
-                lo_corrected_sharpe(np.array(j_sig)), len(j_sig),
-            )
+    overlay_variants = list(OVERLAYS.keys()) if args.overlay == "all" else [args.overlay]
 
-    bt_path = os.path.join(out_dir, "backtest_results.json")
-    with open(bt_path, "w", encoding="utf-8") as f:
-        json.dump(bt_results, f, indent=2)
-    print(f"[historical] Backtest results saved to {bt_path}")
+    for ov_name in overlay_variants:
+        print(f"\n[historical] Running walk-forward backtest ({args.n_windows} windows), "
+              f"N={args.N}, arch={args.arch}, ms_windows={windows}, "
+              f"overlay={ov_name}")
+        bt_results = walk_forward_backtest(
+            spread, estimates, config, n_windows=args.n_windows,
+            train_sim_M=args.train_sim_M, train_epochs=args.train_epochs,
+            N=args.N, arch=args.arch, windows=windows, hidden=args.hidden,
+            base_seed=args.seed, overlay_name=ov_name,
+        )
 
-    print(f"[historical] done. Outputs in {out_dir}")
+        # Compute aggregate metrics
+        if bt_results["results"]:
+            j_ou = [w["J_ou_linear"] for w in bt_results["results"]]
+            j_zs = [w["J_zscore"] for w in bt_results["results"]]
+            j_nt = [w["J_no_trade"] for w in bt_results["results"]]
+            j_sig = [w["J_signature"] for w in bt_results["results"]
+                     if w.get("J_signature") is not None]
+            bt_results["aggregate"] = {
+                "J_ou_linear_mean": float(np.mean(j_ou)),
+                "J_zscore_mean": float(np.mean(j_zs)),
+                "J_no_trade_mean": float(np.mean(j_nt)),
+                "lo_sharpe_ou": lo_corrected_sharpe(np.array(j_ou)),
+                "lo_sharpe_zscore": lo_corrected_sharpe(np.array(j_zs)),
+                "deflated_sharpe_ou": deflated_sharpe(
+                    lo_corrected_sharpe(np.array(j_ou)), len(j_ou),
+                ),
+            }
+            if j_sig:
+                bt_results["aggregate"]["J_signature_mean"] = float(np.mean(j_sig))
+                bt_results["aggregate"]["lo_sharpe_signature"] = lo_corrected_sharpe(
+                    np.array(j_sig))
+                bt_results["aggregate"]["deflated_sharpe_signature"] = deflated_sharpe(
+                    lo_corrected_sharpe(np.array(j_sig)), len(j_sig),
+                )
+
+        suffix = f"_overlay_{ov_name}" if len(overlay_variants) > 1 else ""
+        bt_path = os.path.join(out_dir, f"backtest_results{suffix}.json")
+        with open(bt_path, "w", encoding="utf-8") as f:
+            json.dump(bt_results, f, indent=2)
+        print(f"[historical] Backtest results saved to {bt_path}")
+
+    print(f"\n[historical] done. Outputs in {out_dir}")
 
 
 if __name__ == "__main__":
