@@ -5,7 +5,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=24G
-#SBATCH --time=24:00:00
+#SBATCH --time=36:00:00
 #SBATCH --output=results/slurm/hb_%A_%a.out
 #SBATCH --error=results/slurm/hb_%A_%a.err
 
