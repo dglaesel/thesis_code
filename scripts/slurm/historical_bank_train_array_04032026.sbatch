@@ -5,15 +5,15 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=24G
-#SBATCH --time=36:00:00
+#SBATCH --time=60:00:00
 #SBATCH --output=results/slurm/hb_%A_%a.out
 #SBATCH --error=results/slurm/hb_%A_%a.err
 
 # Historical bank — single (grid_point, seed) per array task.
-# adnn N=4, 1500 epochs + warm restarts.
+# adnn N=4, 2500 epochs + warm restarts.
 # Submitted by resubmit_historical_bank_04032026.sh.
 #
-# Resources: 4 CPUs, 24G, 36h — conservative for single adnn N=4 seed.
+# Resources: 4 CPUs, 24G, 60h — conservative for single adnn N=4 seed.
 # Previous job ran 20 concurrent in 24h and completed 0/150.
 # --preload copies memmapped features into RAM (~8.1 GB for N=4)
 # to avoid Lustre random I/O bottleneck.
@@ -76,7 +76,7 @@ python scripts/phase2_train.py \
   --arch adnn \
   --windows "${WINDOWS}" \
   --hidden "${HIDDEN}" \
-  --num-epochs 1500 \
+  --num-epochs 2500 \
   --run-id "hist_bank_gp${IDX}" \
   --device cpu \
   --preload \

@@ -25,7 +25,7 @@ GRID_JSON="${RESULTS_DIR}/petroleum/param_grid.json"
 TASKLIST="${PROJECT_ROOT}/results/slurm/hb_tasklist_04032026.txt"
 
 SEED_LIST="0 1 2"
-EXPECTED_EPOCHS=1560  # adnn: 1500 + (3-1)*30 warm restarts
+EXPECTED_EPOCHS=2560  # adnn: 2500 + (3-1)*30 warm restarts
 
 mkdir -p results/slurm
 
@@ -120,14 +120,14 @@ fi
 
 LAST=$((TOTAL - 1))
 JOB=$(sbatch --parsable \
-  --array=0-${LAST}%10 \
+  --array=0-${LAST}%30 \
   --export=ALL,TASKLIST="${TASKLIST}" \
   scripts/slurm/historical_bank_train_array_04032026.sbatch)
 
 echo "[submit] Array job: ${JOB}"
 echo "         Tasks:     ${TOTAL} (indices 0..${LAST})"
-echo "         Max concurrent: 10"
-echo "         Walltime:  24:00:00 per task"
+echo "         Max concurrent: 30"
+echo "         Walltime:  60:00:00 per task"
 echo ""
 echo "  Monitor:  squeue -u \$USER | grep ${JOB}"
 echo "  Logs:     results/slurm/hb_${JOB}_*.out"

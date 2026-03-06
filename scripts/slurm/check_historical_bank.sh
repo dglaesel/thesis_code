@@ -9,7 +9,7 @@ CONFIG_DIR=${CONFIG_DIR:-config/historical_bank_configs}
 GRID_JSON="${RESULTS_DIR}/petroleum/param_grid.json"
 BANK_DIR="${RESULTS_DIR}/petroleum/bank"
 SEED_LIST="0 1 2"
-EXPECTED_EPOCHS=1560  # adnn = 1500 + (3-1)*30 warm restarts
+EXPECTED_EPOCHS=2560  # adnn = 2500 + (3-1)*30 warm restarts
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
