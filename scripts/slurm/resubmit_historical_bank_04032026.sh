@@ -11,6 +11,7 @@
 set -euo pipefail
 
 DRY=${DRY:-0}
+EXCLUDE=${EXCLUDE:-""}
 
 # Ensure we're in the project root
 if [ ! -d "results/phase2" ]; then
@@ -119,9 +120,16 @@ if [ "$DRY" = "1" ]; then
 fi
 
 LAST=$((TOTAL - 1))
+EXCLUDE_FLAG=""
+if [ -n "$EXCLUDE" ]; then
+  EXCLUDE_FLAG="--exclude=${EXCLUDE}"
+  echo "  Excluding nodes: ${EXCLUDE}"
+fi
+
 JOB=$(sbatch --parsable \
   --array=0-${LAST} \
   --export=ALL,TASKLIST="${TASKLIST}" \
+  ${EXCLUDE_FLAG} \
   scripts/slurm/historical_bank_train_array_04032026.sbatch)
 
 echo "[submit] Array job: ${JOB}"
