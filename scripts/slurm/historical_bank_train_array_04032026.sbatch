@@ -32,6 +32,7 @@ export OMP_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1
 export NUMEXPR_NUM_THREADS=1
+export PYTHONUNBUFFERED=1
 
 # --- Configuration ---
 CONFIG_DIR=${CONFIG_DIR:-config/historical_bank_configs}
