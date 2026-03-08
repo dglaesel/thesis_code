@@ -34,21 +34,22 @@ OVERLAY=${OVERLAY:-all}
 SEEDS=${SEEDS:-0,1,2}
 WINDOWS=${WINDOWS:-5,20,50}
 
-# Create output dir
-mkdir -p results/historical/nopenalty/petroleum
+# Create output dir (separate from conservative results)
+OUTPUT_DIR="results/historical/nopenalty/petroleum"
+mkdir -p "${OUTPUT_DIR}"
 
 echo "============================================"
 echo " Episodic eval — NO-PENALTY policy bank"
 echo " overlay=${OVERLAY}"
 echo " runs_root=results/phase2/runs_nopenalty"
-echo " output=results/historical/nopenalty/"
+echo " output=${OUTPUT_DIR}"
 echo " node=$(hostname)"
 echo " started=$(date)"
 echo "============================================"
 
 python scripts/historical_bank_evaluate.py \
   --data-dir data/historical \
-  --results-dir results/historical/nopenalty \
+  --results-dir results/historical \
   --config config/historical_bank_nopenalty.yaml \
   --runs-root results/phase2/runs_nopenalty \
   --features-root results/phase2/features \
@@ -58,6 +59,7 @@ python scripts/historical_bank_evaluate.py \
   --windows "${WINDOWS}" \
   --hidden 64 \
   --seeds "${SEEDS}" \
-  --overlay "${OVERLAY}"
+  --overlay "${OVERLAY}" \
+  --output-dir "${OUTPUT_DIR}"
 
 echo "[hb-eval-np] completed $(date)"

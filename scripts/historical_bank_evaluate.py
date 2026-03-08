@@ -836,6 +836,8 @@ def main():
                         help="Risk overlay variant(s).")
     parser.add_argument("--oos-start", type=str, default="2018-01-01",
                         help="OOS period start date.")
+    parser.add_argument("--output-dir", type=str, default=None,
+                        help="If set, write output JSONs here instead of results-dir/pair-name.")
     args = parser.parse_args()
 
     with open(args.config) as f:
@@ -955,7 +957,7 @@ def main():
 
     # --- Run evaluation for each overlay variant ---
     overlay_variants = list(OVERLAYS.keys()) if args.overlay == "all" else [args.overlay]
-    out_dir = os.path.join(args.results_dir, pair_name)
+    out_dir = args.output_dir if args.output_dir else os.path.join(args.results_dir, pair_name)
     Path(out_dir).mkdir(parents=True, exist_ok=True)
 
     for ov_name in overlay_variants:
