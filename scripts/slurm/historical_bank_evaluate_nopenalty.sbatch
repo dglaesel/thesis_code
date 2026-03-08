@@ -60,6 +60,7 @@ python scripts/historical_bank_evaluate.py \
   --hidden 64 \
   --seeds "${SEEDS}" \
   --overlay "${OVERLAY}" \
-  --output-dir "${OUTPUT_DIR}"
+  --output-dir "${OUTPUT_DIR}" \
+  --run-id-prefix hist_bank_np_gp
 
 echo "[hb-eval-np] completed $(date)"

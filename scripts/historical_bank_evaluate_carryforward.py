@@ -334,6 +334,10 @@ def main():
     parser.add_argument("--overlay", type=str, default="all",
                         choices=list(OVERLAYS.keys()) + ["all"])
     parser.add_argument("--oos-start", type=str, default="2018-01-01")
+    parser.add_argument("--run-id-prefix", type=str, default="hist_bank_gp",
+                        help="Run ID prefix for policy dirs.")
+    parser.add_argument("--liquidation-run-id-prefix", type=str, default="hist_bank_gp",
+                        help="Run ID prefix for liquidation policy dirs.")
     args = parser.parse_args()
 
     with open(args.config) as f:
@@ -401,6 +405,7 @@ def main():
     bank = _load_all_bank_policies(
         args.runs_root, features_root, grid_data["grid_points"], seeds,
         N=args.N, arch=args.arch, hidden=args.hidden, windows=ms_windows,
+        run_id_prefix=args.run_id_prefix,
     )
     n_with_stats = sum(1 for v in bank.values() if v["norm_stats"] is not None)
     print(f"  {len(bank)}/{n_grid} policies loaded, {n_with_stats} with norm_stats")
@@ -417,6 +422,7 @@ def main():
             args.liquidation_runs_root, features_root,
             grid_data["grid_points"], seeds,
             N=args.N, arch=args.arch, hidden=args.hidden, windows=ms_windows,
+            run_id_prefix=args.liquidation_run_id_prefix,
         )
         n_liq = sum(1 for v in liquidation_bank.values() if v["norm_stats"] is not None)
         print(f"  {len(liquidation_bank)}/{n_grid} liquidation policies loaded, {n_liq} with norm_stats")

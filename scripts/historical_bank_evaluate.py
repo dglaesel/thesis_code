@@ -126,6 +126,7 @@ def _find_best_seed_policy(
     N: int = 4,
     arch: str = "adnn",
     hidden: int = 64,
+    run_id_prefix: str = "hist_bank_gp",
 ) -> tuple[torch.nn.Module, dict, int, str] | None:
     """Load the best-seed policy for a grid point.
 
@@ -137,7 +138,7 @@ def _find_best_seed_policy(
     for seed in seeds:
         run_dir = os.path.join(
             runs_root,
-            f"hist_bank_gp{grid_idx:03d}",
+            f"{run_id_prefix}{grid_idx:03d}",
             "tier_T2",
             "level_L1",
             f"H_{H_tag}",
@@ -223,6 +224,8 @@ def _load_all_bank_policies(
     arch: str = "adnn",
     hidden: int = 64,
     windows: list[int] | None = None,
+    run_id_prefix: str = "hist_bank_gp",
+    feature_id_prefix: str = "hist_bank_gp",
 ) -> dict[int, dict]:
     """Pre-load best-seed policy + norm_stats for each grid point.
 
@@ -235,7 +238,10 @@ def _load_all_bank_policies(
     for gp in grid_points:
         idx = gp["idx"]
         H = gp["H"]
-        result = _find_best_seed_policy(runs_root, idx, H, seeds, N, arch, hidden)
+        result = _find_best_seed_policy(
+            runs_root, idx, H, seeds, N, arch, hidden,
+            run_id_prefix=run_id_prefix,
+        )
         if result is None:
             continue
 
@@ -246,7 +252,7 @@ def _load_all_bank_policies(
         H_tag = format_float_tag(H)
         feature_dir = os.path.join(
             features_root,
-            f"hist_bank_gp{idx:03d}",
+            f"{feature_id_prefix}{idx:03d}",
             "tier_T2",
             "level_L1",
             f"H_{H_tag}",
@@ -838,6 +844,8 @@ def main():
                         help="OOS period start date.")
     parser.add_argument("--output-dir", type=str, default=None,
                         help="If set, write output JSONs here instead of results-dir/pair-name.")
+    parser.add_argument("--run-id-prefix", type=str, default="hist_bank_gp",
+                        help="Run ID prefix for policy dirs (e.g. hist_bank_np_gp for nopenalty).")
     args = parser.parse_args()
 
     with open(args.config) as f:
@@ -947,6 +955,7 @@ def main():
     bank = _load_all_bank_policies(
         args.runs_root, features_root, grid_data["grid_points"], seeds,
         N=args.N, arch=args.arch, hidden=args.hidden, windows=ms_windows,
+        run_id_prefix=args.run_id_prefix,
     )
     n_with_stats = sum(1 for v in bank.values() if v["norm_stats"] is not None)
     print(f"  {len(bank)}/{n_grid} policies loaded, {n_with_stats} with norm_stats")
