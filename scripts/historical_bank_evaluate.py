@@ -408,12 +408,38 @@ def _rollout_daily_recal_signature(
     n_recals = 0
     day_log = []
 
+    # Per-day diagnostic accumulators
+    day_v_sum = 0.0
+    day_v_abs_sum = 0.0
+    day_v_count = 0
+    day_pnl = 0.0  # Q*dZ portion only
+    day_cost = 0.0
+    day_v_max = 0.0
+
     for k in range(K):
         bar_date = dates_window[k]
 
         # --- Recalibrate at day boundaries ---
         if bar_date != current_date:
+            # Flush previous day diagnostics
+            if current_date is not None and day_log:
+                day_log[-1]["Q_end"] = round(Q, 6)
+                day_log[-1]["W_end"] = round(W, 6)
+                day_log[-1]["day_pnl"] = round(day_pnl, 6)
+                day_log[-1]["day_cost"] = round(day_cost, 6)
+                day_log[-1]["day_v_mean"] = round(day_v_sum / max(day_v_count, 1), 6)
+                day_log[-1]["day_v_abs_mean"] = round(day_v_abs_sum / max(day_v_count, 1), 6)
+                day_log[-1]["day_v_max"] = round(day_v_max, 6)
+                day_log[-1]["day_n_bars"] = day_v_count
+
             current_date = bar_date
+            day_v_sum = 0.0
+            day_v_abs_sum = 0.0
+            day_v_count = 0
+            day_pnl = 0.0
+            day_cost = 0.0
+            day_v_max = 0.0
+
             cal = _find_most_recent_cal(cal_by_date, bar_date, all_dates_sorted)
 
             if cal is not None:
@@ -449,6 +475,8 @@ def _rollout_daily_recal_signature(
                     "date": bar_date, "step": k, "gp": gp_idx,
                     "trade": decision.trade,
                     "sizing": decision.sizing,
+                    "Z_start": round(float(z_np[0, k]), 6),
+                    "Q_start": round(Q, 6),
                 })
 
         # --- Policy action ---
@@ -461,12 +489,38 @@ def _rollout_daily_recal_signature(
             v_k = 0.0
 
         dZ = z_np[0, k + 1] - z_np[0, k]
+        pnl_bar = Q * dZ
+        cost_bar = eta * v_k * v_k * dt + c * abs(v_k) * dt
         running_q2 += Q * Q * dt
-        W += Q * dZ - eta * v_k * v_k * dt - c * abs(v_k) * dt
+        W += pnl_bar - cost_bar
         Q += v_k * dt
 
+        # Accumulate day diagnostics
+        day_v_sum += v_k
+        day_v_abs_sum += abs(v_k)
+        day_v_count += 1
+        day_pnl += pnl_bar
+        day_cost += cost_bar
+        day_v_max = max(day_v_max, abs(v_k))
+
+    # Flush last day
+    if day_log:
+        day_log[-1]["Q_end"] = round(Q, 6)
+        day_log[-1]["W_end"] = round(W, 6)
+        day_log[-1]["day_pnl"] = round(day_pnl, 6)
+        day_log[-1]["day_cost"] = round(day_cost, 6)
+        day_log[-1]["day_v_mean"] = round(day_v_sum / max(day_v_count, 1), 6)
+        day_log[-1]["day_v_abs_mean"] = round(day_v_abs_sum / max(day_v_count, 1), 6)
+        day_log[-1]["day_v_max"] = round(day_v_max, 6)
+        day_log[-1]["day_n_bars"] = day_v_count
+
     J = W - alpha * (Q * Q) - phi * running_q2
-    aux = {"Q_T": Q, "W_T": W, "n_recals": n_recals, "day_log": day_log}
+    aux = {
+        "Q_T": Q, "W_T": W, "running_q2": running_q2,
+        "penalty_terminal": alpha * (Q * Q),
+        "penalty_running": phi * running_q2,
+        "n_recals": n_recals, "day_log": day_log,
+    }
     return J, aux
 
 
@@ -556,7 +610,11 @@ def _rollout_daily_recal_baseline(
         Q += v_k * dt
 
     J = W - alpha * (Q * Q) - phi * running_q2
-    return J
+    return {
+        "J": J, "W_T": W, "Q_T": Q, "running_q2": running_q2,
+        "penalty_terminal": alpha * (Q * Q),
+        "penalty_running": phi * running_q2,
+    }
 
 
 def evaluate_bank_walk_forward(
@@ -641,19 +699,19 @@ def evaluate_bank_walk_forward(
         last_date = dates_window[-1]
 
         # --- No-trade baseline (daily recalibration for overlay consistency) ---
-        j_nt = _rollout_daily_recal_baseline(
+        nt_res = _rollout_daily_recal_baseline(
             z_np, dates_window, bar_start, spread_full,
             cal_by_date, all_dates_sorted, overlay, config, "no_trade",
         )
 
         # --- OU-linear baseline (daily recalibration of mu + overlay) ---
-        j_ou = _rollout_daily_recal_baseline(
+        ou_res = _rollout_daily_recal_baseline(
             z_np, dates_window, bar_start, spread_full,
             cal_by_date, all_dates_sorted, overlay, config, "ou_linear",
         )
 
         # --- Z-score baseline (daily recalibration of mean/std + overlay) ---
-        j_zs = _rollout_daily_recal_baseline(
+        zs_res = _rollout_daily_recal_baseline(
             z_np, dates_window, bar_start, spread_full,
             cal_by_date, all_dates_sorted, overlay, config, "zscore",
         )
@@ -665,9 +723,18 @@ def evaluate_bank_walk_forward(
             "bar_start": int(bar_start),
             "bar_end": int(bar_end),
             "K": K_EVAL,
-            "J_no_trade": float(j_nt),
-            "J_ou_linear": float(j_ou),
-            "J_zscore": float(j_zs),
+            "J_no_trade": float(nt_res["J"]),
+            "J_ou_linear": float(ou_res["J"]),
+            "J_zscore": float(zs_res["J"]),
+            "W_no_trade": float(nt_res["W_T"]),
+            "W_ou_linear": float(ou_res["W_T"]),
+            "W_zscore": float(zs_res["W_T"]),
+            "Q_T_ou_linear": float(ou_res["Q_T"]),
+            "Q_T_zscore": float(zs_res["Q_T"]),
+            "penalty_terminal_ou": float(ou_res["penalty_terminal"]),
+            "penalty_terminal_zs": float(zs_res["penalty_terminal"]),
+            "penalty_running_ou": float(ou_res["penalty_running"]),
+            "penalty_running_zs": float(zs_res["penalty_running"]),
         }
 
         # --- Signature policy (daily recalibration within episode) ---
@@ -687,6 +754,10 @@ def evaluate_bank_walk_forward(
                 overlay, config, dim_n,
             )
             window_result["J_signature"] = float(j_sig)
+            window_result["W_signature"] = float(sig_aux["W_T"])
+            window_result["Q_T_signature"] = float(sig_aux["Q_T"])
+            window_result["penalty_terminal_sig"] = float(sig_aux["penalty_terminal"])
+            window_result["penalty_running_sig"] = float(sig_aux["penalty_running"])
             window_result["n_recalibrations"] = sig_aux["n_recals"]
             window_result["day_log"] = sig_aux["day_log"]
 
@@ -698,10 +769,13 @@ def evaluate_bank_walk_forward(
 
         if w_idx % 10 == 0 or w_idx == n_windows - 1:
             j_s = window_result.get("J_signature")
+            w_s = window_result.get("W_signature")
             j_s_str = f"{j_s:.6f}" if j_s is not None else "N/A"
+            w_s_str = f"{w_s:.6f}" if w_s is not None else "N/A"
             n_rc = window_result.get("n_recalibrations", "?")
             print(f"  window {w_idx}/{n_windows} ({first_date}-{last_date}): "
-                  f"J_sig={j_s_str} J_ou={j_ou:.6f} "
+                  f"J_sig={j_s_str} W_sig={w_s_str} "
+                  f"J_ou={ou_res['J']:.6f} W_ou={ou_res['W_T']:.6f} "
                   f"recals={n_rc}")
 
     return {
@@ -787,28 +861,76 @@ def main():
     # String date for evaluate function (used for calibration lookup)
     df["date_str"] = df["date"].astype(str)
 
-    # Construct spread: Z = log(HO) - beta * log(RB), OLS hedge ratio
-    from statsmodels.regression.linear_model import OLS as _OLS
-    from statsmodels.tools import add_constant as _add_constant
-    from statsmodels.tsa.stattools import coint as _coint
-
-    lp1 = np.log(df["close_HO"].values.astype(np.float64))
-    lp2 = np.log(df["close_RB"].values.astype(np.float64))
-    model = _OLS(lp1, _add_constant(lp2)).fit()
-    hedge_ratio = float(model.params[1])
-    df["spread"] = lp1 - hedge_ratio * lp2
-    _, coint_pval, _ = _coint(lp1, lp2)
-
-    print(f"  hourly bars: {len(df)}, hedge_ratio={hedge_ratio:.4f}, "
-          f"coint_p={coint_pval:.4f}")
-
-    # --- Load calibrations ---
+    # --- Load calibrations (needed for rolling hedge ratio) ---
     cal_path = os.path.join(args.results_dir, pair_name, "calibrations.json")
     with open(cal_path) as f:
         cal_data = json.load(f)
     calibrations = cal_data["calibrations"]
     oos_cals = [c for c in calibrations if c["date"] >= args.oos_start]
     print(f"  calibrations: {len(calibrations)} total, {len(oos_cals)} OOS")
+
+    # Construct spread using ROLLING hedge ratio from calibrations (no look-ahead).
+    # Each bar uses the most recent calibration's Kalman hedge ratio as of that date.
+    lp1 = np.log(df["close_HO"].values.astype(np.float64))
+    lp2 = np.log(df["close_RB"].values.astype(np.float64))
+
+    # Build date -> hedge_ratio lookup from calibrations
+    cal_hedge_by_date = {}
+    for c in calibrations:
+        cal_hedge_by_date[c["date"]] = c.get("hedge_ratio", 1.0)
+    cal_dates_sorted = sorted(cal_hedge_by_date.keys())
+
+    # Assign rolling hedge ratio to each bar
+    date_strs = df["date_str"].values
+    hedge_ratios = np.empty(len(df), dtype=np.float64)
+    current_hr = cal_hedge_by_date.get(cal_dates_sorted[0], 1.0)
+    cal_idx = 0
+    for i in range(len(df)):
+        d = date_strs[i]
+        # Advance calibration pointer to most recent cal on or before this date
+        while cal_idx < len(cal_dates_sorted) - 1 and cal_dates_sorted[cal_idx + 1] <= d:
+            cal_idx += 1
+        if cal_dates_sorted[cal_idx] <= d:
+            current_hr = cal_hedge_by_date[cal_dates_sorted[cal_idx]]
+        hedge_ratios[i] = current_hr
+
+    df["spread"] = lp1 - hedge_ratios * lp2
+    df["hedge_ratio_used"] = hedge_ratios
+
+    # Summary stats
+    hr_oos = hedge_ratios[df["date_str"].values >= args.oos_start]
+    print(f"  hourly bars: {len(df)}")
+    print(f"  hedge_ratio (rolling Kalman): OOS mean={hr_oos.mean():.6f}, "
+          f"std={hr_oos.std():.6f}, range=[{hr_oos.min():.6f}, {hr_oos.max():.6f}]")
+
+    # --- Spread / dollar statistics ---
+    CONTRACT_SIZE = 42_000  # NYMEX HO/RB: 42,000 gallons
+    oos_mask_data = df["date_str"] >= args.oos_start
+    ho_oos_mean = float(df.loc[oos_mask_data, "close_HO"].mean())
+    rb_oos_mean = float(df.loc[oos_mask_data, "close_RB"].mean())
+    notional_ho = ho_oos_mean * CONTRACT_SIZE
+    spread_vals = df["spread"].values
+    oos_dZ_std = float(np.diff(spread_vals[oos_mask_data.values]).std())
+    dollar_per_unit = notional_ho  # 1 unit of Z ≈ notional (log-price approx)
+    spread_context = {
+        "hedge_ratio_method": "rolling_kalman",
+        "hedge_ratio_oos_mean": round(float(hr_oos.mean()), 6),
+        "hedge_ratio_oos_std": round(float(hr_oos.std()), 6),
+        "hedge_ratio_oos_min": round(float(hr_oos.min()), 6),
+        "hedge_ratio_oos_max": round(float(hr_oos.max()), 6),
+        "HO_mean_price_oos": round(ho_oos_mean, 4),
+        "RB_mean_price_oos": round(rb_oos_mean, 4),
+        "contract_size_gallons": CONTRACT_SIZE,
+        "notional_HO_1contract": round(notional_ho, 0),
+        "notional_RB_1contract": round(rb_oos_mean * CONTRACT_SIZE, 0),
+        "hourly_dZ_std_oos": round(oos_dZ_std, 6),
+        "dollar_per_spread_unit_1contract": round(dollar_per_unit, 0),
+        "note": "W * dollar_per_spread_unit = approx dollar PnL per contract",
+    }
+    print(f"  HO avg OOS: ${ho_oos_mean:.4f}/gal, "
+          f"notional: ${notional_ho:,.0f}/contract")
+    print(f"  hourly dZ std: {oos_dZ_std:.6f}, "
+          f"1 unit spread ≈ ${dollar_per_unit:,.0f}/contract")
 
     # --- Load param grid ---
     grid_path = os.path.join(args.results_dir, pair_name, "param_grid.json")
@@ -863,22 +985,76 @@ def main():
             j_sig = [w["J_signature"] for w in wins
                      if w.get("J_signature") is not None]
 
+            # Cumulative wealth curve (start at 100)
+            INITIAL_WEALTH = 100.0
+            cum_ou = INITIAL_WEALTH
+            cum_zs = INITIAL_WEALTH
+            cum_sig = INITIAL_WEALTH
+            cum_nt = INITIAL_WEALTH
+            for w in wins:
+                cum_nt += w["W_no_trade"]
+                cum_ou += w["W_ou_linear"]
+                cum_zs += w["W_zscore"]
+                w["cumW_no_trade"] = round(cum_nt, 6)
+                w["cumW_ou_linear"] = round(cum_ou, 6)
+                w["cumW_zscore"] = round(cum_zs, 6)
+                if w.get("W_signature") is not None:
+                    cum_sig += w["W_signature"]
+                    w["cumW_signature"] = round(cum_sig, 6)
+
+            # Wealth (W) and penalty decomposition
+            w_ou = [w["W_ou_linear"] for w in wins]
+            w_zs = [w["W_zscore"] for w in wins]
+            w_sig = [w["W_signature"] for w in wins
+                     if w.get("W_signature") is not None]
+            pt_ou = [w["penalty_terminal_ou"] for w in wins]
+            pt_zs = [w["penalty_terminal_zs"] for w in wins]
+            pr_ou = [w["penalty_running_ou"] for w in wins]
+            pr_zs = [w["penalty_running_zs"] for w in wins]
+
             result["aggregate"] = {
                 "n_windows_evaluated": len(wins),
                 "J_no_trade_mean": round(float(np.mean(j_nt)), 6),
                 "J_ou_linear_mean": round(float(np.mean(j_ou)), 6),
                 "J_zscore_mean": round(float(np.mean(j_zs)), 6),
+                "W_ou_linear_mean": round(float(np.mean(w_ou)), 6),
+                "W_zscore_mean": round(float(np.mean(w_zs)), 6),
+                "penalty_terminal_ou_mean": round(float(np.mean(pt_ou)), 6),
+                "penalty_terminal_zs_mean": round(float(np.mean(pt_zs)), 6),
+                "penalty_running_ou_mean": round(float(np.mean(pr_ou)), 6),
+                "penalty_running_zs_mean": round(float(np.mean(pr_zs)), 6),
                 "lo_sharpe_ou": round(lo_corrected_sharpe(np.array(j_ou)), 4),
                 "lo_sharpe_zscore": round(lo_corrected_sharpe(np.array(j_zs)), 4),
+                "lo_sharpe_W_ou": round(lo_corrected_sharpe(np.array(w_ou)), 4),
+                "lo_sharpe_W_zscore": round(lo_corrected_sharpe(np.array(w_zs)), 4),
                 "deflated_sharpe_ou": round(deflated_sharpe(
                     lo_corrected_sharpe(np.array(j_ou)), len(j_ou)), 4),
             }
             if j_sig:
+                pt_sig = [w["penalty_terminal_sig"] for w in wins
+                          if w.get("penalty_terminal_sig") is not None]
+                pr_sig = [w["penalty_running_sig"] for w in wins
+                          if w.get("penalty_running_sig") is not None]
                 result["aggregate"]["J_signature_mean"] = round(float(np.mean(j_sig)), 6)
+                result["aggregate"]["W_signature_mean"] = round(float(np.mean(w_sig)), 6)
+                result["aggregate"]["penalty_terminal_sig_mean"] = round(float(np.mean(pt_sig)), 6)
+                result["aggregate"]["penalty_running_sig_mean"] = round(float(np.mean(pr_sig)), 6)
                 result["aggregate"]["lo_sharpe_signature"] = round(
                     lo_corrected_sharpe(np.array(j_sig)), 4)
+                result["aggregate"]["lo_sharpe_W_signature"] = round(
+                    lo_corrected_sharpe(np.array(w_sig)), 4)
                 result["aggregate"]["deflated_sharpe_signature"] = round(
                     deflated_sharpe(lo_corrected_sharpe(np.array(j_sig)), len(j_sig)), 4)
+
+            # Final cumulative wealth
+            result["aggregate"]["final_wealth_no_trade"] = round(cum_nt, 6)
+            result["aggregate"]["final_wealth_ou_linear"] = round(cum_ou, 6)
+            result["aggregate"]["final_wealth_zscore"] = round(cum_zs, 6)
+            result["aggregate"]["final_wealth_signature"] = round(cum_sig, 6)
+            result["aggregate"]["total_W_ou_linear"] = round(float(np.sum(w_ou)), 6)
+            result["aggregate"]["total_W_zscore"] = round(float(np.sum(w_zs)), 6)
+            if w_sig:
+                result["aggregate"]["total_W_signature"] = round(float(np.sum(w_sig)), 6)
 
             # Grid point usage stats from day_log within episodes
             gp_used = []
@@ -895,6 +1071,8 @@ def main():
             for k, v in result["aggregate"].items():
                 print(f"    {k}: {v}")
             print(f"    unique grid points used: {len(unique_gp)}/{n_grid}")
+
+        result["spread_context"] = spread_context
 
         suffix = f"_overlay_{ov_name}"
         out_path = os.path.join(out_dir, f"bank_eval_results{suffix}.json")
