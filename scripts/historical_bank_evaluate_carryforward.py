@@ -321,6 +321,9 @@ def main():
     parser.add_argument("--results-dir", default="results/historical")
     parser.add_argument("--config", default="config/historical_bank.yaml")
     parser.add_argument("--runs-root", default="results/phase2/runs")
+    parser.add_argument("--liquidation-runs-root", default=None,
+                        help="If set, use this policy bank for the FINAL episode "
+                             "(e.g. conservative alpha=1.0 policy for orderly liquidation)")
     parser.add_argument("--features-root", default="results/phase2/features")
     parser.add_argument("--pair-name", default="petroleum")
     parser.add_argument("--N", type=int, default=4)
@@ -405,6 +408,18 @@ def main():
     if not bank:
         print("ERROR: No trained bank policies found. Exiting.")
         sys.exit(1)
+
+    # Optional: load a separate policy bank for the final episode (liquidation)
+    liquidation_bank = None
+    if args.liquidation_runs_root:
+        print(f"[carryforward] Loading LIQUIDATION bank from {args.liquidation_runs_root}...")
+        liquidation_bank = _load_all_bank_policies(
+            args.liquidation_runs_root, features_root,
+            grid_data["grid_points"], seeds,
+            N=args.N, arch=args.arch, hidden=args.hidden, windows=ms_windows,
+        )
+        n_liq = sum(1 for v in liquidation_bank.values() if v["norm_stats"] is not None)
+        print(f"  {len(liquidation_bank)}/{n_grid} liquidation policies loaded, {n_liq} with norm_stats")
 
     # --- Setup ---
     spread_full = df["spread"].values.astype(np.float64)
@@ -505,6 +520,12 @@ def main():
             }
 
             # --- Signature policy with carry-forward ---
+            # Use liquidation bank for the final episode if available
+            active_bank = bank
+            if is_last and liquidation_bank is not None:
+                active_bank = liquidation_bank
+                print(f"  [FINAL EPISODE] Switching to liquidation policy bank")
+
             try:
                 z_test_torch = torch.from_numpy(z_np)
                 prefix_raw, window_feats_raw = _compute_real_features(
@@ -515,7 +536,7 @@ def main():
                 _, sig_aux = _rollout_carryforward_signature(
                     z_np, prefix_raw, window_feats_raw,
                     dates_window, bar_start, spread_full,
-                    bank, cal_by_date, all_dates_sorted_list,
+                    active_bank, cal_by_date, all_dates_sorted_list,
                     grid_matrix_std, grid_means, grid_stds, grid_points,
                     overlay, config, dim_n,
                     Q_init=sig_Q, W_init=sig_W, running_q2_init=sig_rq2,
@@ -609,6 +630,7 @@ def main():
             "overlay": ov_name,
             "mode": "carry_forward",
             "n_bank_policies": len(bank),
+            "liquidation_bank": args.liquidation_runs_root is not None,
             "results": results_by_window,
             "aggregate": aggregate,
             "grid_usage": {

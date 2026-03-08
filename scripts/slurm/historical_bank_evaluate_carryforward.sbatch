@@ -29,19 +29,30 @@ export PYTHONUNBUFFERED=1
 OVERLAY=${OVERLAY:-all}
 SEEDS=${SEEDS:-0,1,2}
 WINDOWS=${WINDOWS:-5,20,50}
+RUNS_ROOT=${RUNS_ROOT:-results/phase2/runs}
+CONFIG=${CONFIG:-config/historical_bank.yaml}
+# Set LIQUIDATION_RUNS_ROOT to use conservative policy for the final episode
+LIQUIDATION_RUNS_ROOT=${LIQUIDATION_RUNS_ROOT:-}
 
 echo "============================================"
 echo " Carry-forward evaluation (K=500)"
 echo " overlay=${OVERLAY}"
+echo " runs_root=${RUNS_ROOT}"
+echo " liquidation=${LIQUIDATION_RUNS_ROOT:-none}"
 echo " node=$(hostname)"
 echo " started=$(date)"
 echo "============================================"
 
+LIQ_FLAG=""
+if [ -n "${LIQUIDATION_RUNS_ROOT}" ]; then
+  LIQ_FLAG="--liquidation-runs-root ${LIQUIDATION_RUNS_ROOT}"
+fi
+
 python scripts/historical_bank_evaluate_carryforward.py \
   --data-dir data/historical \
   --results-dir results/historical \
-  --config config/historical_bank.yaml \
-  --runs-root results/phase2/runs \
+  --config "${CONFIG}" \
+  --runs-root "${RUNS_ROOT}" \
   --features-root results/phase2/features \
   --pair-name petroleum \
   --N 4 \
@@ -49,6 +60,7 @@ python scripts/historical_bank_evaluate_carryforward.py \
   --windows "${WINDOWS}" \
   --hidden 64 \
   --seeds "${SEEDS}" \
-  --overlay "${OVERLAY}"
+  --overlay "${OVERLAY}" \
+  ${LIQ_FLAG}
 
 echo "[hb-cf] completed $(date)"
