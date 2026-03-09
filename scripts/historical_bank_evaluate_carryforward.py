@@ -88,6 +88,7 @@ def _rollout_carryforward_signature(
     Q_init: float = 0.0,
     W_init: float = 0.0,
     running_q2_init: float = 0.0,
+    q_max: float | None = None,
 ) -> tuple[float, dict]:
     """Signature rollout with carry-forward state.
 
@@ -186,6 +187,12 @@ def _rollout_carryforward_signature(
         else:
             v_k = 0.0
 
+        # Hard Q clamp: constrain v so |Q + v*dt| <= q_max
+        if q_max is not None and v_k != 0.0:
+            v_lo = max((-q_max - Q) / dt, -effective_v_bar)
+            v_hi = min((q_max - Q) / dt, effective_v_bar)
+            v_k = max(v_lo, min(v_hi, v_k))
+
         dZ = z_np[0, k + 1] - z_np[0, k]
         pnl_bar = Q * dZ
         cost_bar = eta * v_k * v_k * dt + c * abs(v_k) * dt
@@ -239,6 +246,7 @@ def _rollout_carryforward_baseline(
     z_mean_init: float = 0.0,
     z_std_init: float = 1e-3,
     mu_init: float = 0.0,
+    q_max: float | None = None,
 ) -> dict:
     """Baseline rollout with carry-forward state."""
     K = z_np.shape[1] - 1
@@ -298,6 +306,12 @@ def _rollout_carryforward_baseline(
         else:
             v_k = 0.0
 
+        # Hard Q clamp: constrain v so |Q + v*dt| <= q_max
+        if q_max is not None and v_k != 0.0:
+            v_lo = max((-q_max - Q) / dt, -effective_v_bar)
+            v_hi = min((q_max - Q) / dt, effective_v_bar)
+            v_k = max(v_lo, min(v_hi, v_k))
+
         dZ = z_np[0, k + 1] - z_np[0, k]
         running_q2 += Q * Q * dt
         W += Q * dZ - eta * v_k * v_k * dt - c * abs(v_k) * dt
@@ -338,6 +352,10 @@ def main():
                         help="Run ID prefix for policy dirs.")
     parser.add_argument("--liquidation-run-id-prefix", type=str, default="hist_bank_gp",
                         help="Run ID prefix for liquidation policy dirs.")
+    parser.add_argument("--q-max", type=float, default=None,
+                        help="Hard position limit |Q| <= q_max. Applied to all strategies.")
+    parser.add_argument("--output-dir", type=str, default=None,
+                        help="If set, write output JSONs here instead of results-dir/pair-name.")
     args = parser.parse_args()
 
     with open(args.config) as f:
@@ -445,8 +463,12 @@ def main():
     alpha = float(config["alpha"])
     phi = float(config["phi"])
 
+    q_max = args.q_max
+    if q_max is not None:
+        print(f"[carryforward] Hard position limit: |Q| <= {q_max}")
+
     overlay_variants = list(OVERLAYS.keys()) if args.overlay == "all" else [args.overlay]
-    out_dir = os.path.join(args.results_dir, pair_name)
+    out_dir = args.output_dir if args.output_dir else os.path.join(args.results_dir, pair_name)
     Path(out_dir).mkdir(parents=True, exist_ok=True)
 
     for ov_name in overlay_variants:
@@ -485,14 +507,14 @@ def main():
             nt_res = _rollout_carryforward_baseline(
                 z_np, dates_window, bar_start, spread_full,
                 cal_by_date, all_dates_sorted_list, overlay, config,
-                "no_trade", nt_Q, nt_W, nt_rq2,
+                "no_trade", nt_Q, nt_W, nt_rq2, q_max=q_max,
             )
             nt_Q, nt_W, nt_rq2 = nt_res["Q_T"], nt_res["W_T"], nt_res["running_q2"]
 
             ou_res = _rollout_carryforward_baseline(
                 z_np, dates_window, bar_start, spread_full,
                 cal_by_date, all_dates_sorted_list, overlay, config,
-                "ou_linear", ou_Q, ou_W, ou_rq2, mu_init=ou_mu,
+                "ou_linear", ou_Q, ou_W, ou_rq2, mu_init=ou_mu, q_max=q_max,
             )
             ou_Q, ou_W, ou_rq2 = ou_res["Q_T"], ou_res["W_T"], ou_res["running_q2"]
             ou_mu = ou_res["mu_est"]
@@ -501,7 +523,7 @@ def main():
                 z_np, dates_window, bar_start, spread_full,
                 cal_by_date, all_dates_sorted_list, overlay, config,
                 "zscore", zs_Q, zs_W, zs_rq2,
-                z_mean_init=zs_zmean, z_std_init=zs_zstd,
+                z_mean_init=zs_zmean, z_std_init=zs_zstd, q_max=q_max,
             )
             zs_Q, zs_W, zs_rq2 = zs_res["Q_T"], zs_res["W_T"], zs_res["running_q2"]
             zs_zmean, zs_zstd = zs_res["z_mean"], zs_res["z_std"]
@@ -546,6 +568,7 @@ def main():
                     grid_matrix_std, grid_means, grid_stds, grid_points,
                     overlay, config, dim_n,
                     Q_init=sig_Q, W_init=sig_W, running_q2_init=sig_rq2,
+                    q_max=q_max,
                 )
                 sig_Q = sig_aux["Q_T"]
                 sig_W = sig_aux["W_T"]
@@ -635,6 +658,7 @@ def main():
             "windows": ms_windows,
             "overlay": ov_name,
             "mode": "carry_forward",
+            "q_max": q_max,
             "n_bank_policies": len(bank),
             "liquidation_bank": args.liquidation_runs_root is not None,
             "results": results_by_window,
