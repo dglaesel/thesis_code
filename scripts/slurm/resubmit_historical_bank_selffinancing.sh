@@ -123,7 +123,7 @@ if [ -n "$EXCLUDE" ]; then
 fi
 
 JOB=$(sbatch --parsable \
-  --array=0-${LAST} \
+  --array=0-${LAST}%20 \
   --export=ALL,TASKLIST="${TASKLIST}" \
   ${EXCLUDE_FLAG} \
   scripts/slurm/historical_bank_train_selffinancing.sbatch)
