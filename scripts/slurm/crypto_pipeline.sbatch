@@ -107,6 +107,33 @@ python scripts/historical_backtest_v2.py \
 T6_END=$(date +%s)
 echo "[step6] done in $((T6_END - T6_START))s"
 
+# --- Step 7: Roughness Diagnostics ---
+echo ""
+echo "========== Step 7/8: Roughness Diagnostics =========="
+T7_START=$(date +%s)
+python -m scripts.pretraining.run_roughness_diagnostics \
+    --data "data/crypto/processed/SOL_ETH/bars_5m.csv" \
+    --output "${RESULTS}/roughness" \
+    --pair-name "SOL_ETH" \
+    --freq "5min" \
+    || echo "[step7] WARNING: roughness diagnostics failed"
+T7_END=$(date +%s)
+echo "[step7] done in $((T7_END - T7_START))s"
+
+# --- Step 8: CIR Bias Correction + ACI ---
+echo ""
+echo "========== Step 8/8: CIR Bias Correction + ACI =========="
+T8_START=$(date +%s)
+python -m scripts.pretraining.run_cir_fixes \
+    --calibrations "${RESULTS}/calibrations.json" \
+    --backtest "${RESULTS}/backtest_v2.json" \
+    --output "${RESULTS}/cir_fixes" \
+    --asset-class crypto \
+    --horizons "horizon_1d" "horizon_3d" \
+    || echo "[step8] WARNING: CIR bias correction failed"
+T8_END=$(date +%s)
+echo "[step8] done in $((T8_END - T8_START))s"
+
 # --- Decision Summary ---
 echo ""
 echo "========== DECISION SUMMARY =========="
@@ -241,7 +268,7 @@ echo ""
 echo "Download with:"
 echo "  scp ma_dglaesel@uc3.scc.kit.edu:$(pwd)/${OUT} C:\\Users\\danie\\Documents\\Dateien_Lenovo\\thesis_claude\\historicalstudy_petro\\"
 
-T_TOTAL=$((T6_END - T1_START))
+T_TOTAL=$((T8_END - T1_START))
 echo ""
 echo "============================================"
 echo " Crypto Pipeline Complete"
@@ -252,5 +279,7 @@ echo "  Step 3 (calibrate):          $((T3_END - T3_START))s"
 echo "  Step 4 (cointegration):      $((T4_END - T4_START))s"
 echo "  Step 5 (backtest 3/2):       $((T5_END - T5_START))s"
 echo "  Step 6 (backtest CIR):       $((T6_END - T6_START))s"
+echo "  Step 7 (roughness):          $((T7_END - T7_START))s"
+echo "  Step 8 (CIR fixes+ACI):     $((T8_END - T8_START))s"
 echo "  Total:                       ${T_TOTAL}s"
 echo "  Finished:               $(date)"

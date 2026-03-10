@@ -151,6 +151,57 @@ done
 T5_END=$(date +%s)
 echo "[step5] done in $((T5_END - T5_START))s"
 
+# ---- Step 6: Roughness diagnostics (per pair) ----
+echo ""
+echo "====== STEP 6/7: Roughness Diagnostics ======"
+T6_START=$(date +%s)
+
+for PAIR in ${PAIRS}; do
+    # Use 5min bars for roughness (highest resolution)
+    DATA_FILE="data/equities/processed/${PAIR}/5min/aligned.csv"
+    if [ -f "${DATA_FILE}" ]; then
+        echo "  --- Roughness: ${PAIR} ---"
+        python -m scripts.pretraining.run_roughness_diagnostics \
+            --data "${DATA_FILE}" \
+            --output "results/equities/${PAIR}/roughness" \
+            --pair-name "${PAIR}" \
+            --freq "5min" \
+            || echo "  Roughness failed for ${PAIR}"
+    else
+        echo "  No 5min data for ${PAIR}, skipping roughness"
+    fi
+done
+
+T6_END=$(date +%s)
+echo "[step6] done in $((T6_END - T6_START))s"
+
+# ---- Step 7: CIR bias correction + ACI (per pair/freq) ----
+echo ""
+echo "====== STEP 7/7: CIR Bias Correction + ACI ======"
+T7_START=$(date +%s)
+
+for PAIR in ${PAIRS}; do
+    for FREQ in ${FREQS}; do
+        CAL_FILE="results/equities/${PAIR}/${FREQ}/calibrations.json"
+        BT_FILE="results/equities/${PAIR}/${FREQ}/backtest_v2.json"
+        if [ -f "${CAL_FILE}" ] && [ -f "${BT_FILE}" ]; then
+            echo "  --- CIR fixes: ${PAIR} @ ${FREQ} ---"
+            python -m scripts.pretraining.run_cir_fixes \
+                --calibrations "${CAL_FILE}" \
+                --backtest "${BT_FILE}" \
+                --output "results/equities/${PAIR}/${FREQ}/cir_fixes" \
+                --asset-class equities \
+                --horizons "horizon_1d" "horizon_5d" "horizon_10d" \
+                || echo "  CIR fixes failed for ${PAIR}/${FREQ}"
+        else
+            echo "  Missing calibrations or backtest for ${PAIR}/${FREQ}, skipping CIR"
+        fi
+    done
+done
+
+T7_END=$(date +%s)
+echo "[step7] done in $((T7_END - T7_START))s"
+
 # ---- Summary report (extract key decision metrics from JSONs) ----
 echo ""
 echo "====== DECISION SUMMARY ======"
@@ -314,7 +365,7 @@ tar czf "${OUT}" \
 ls -lh "${OUT}"
 
 # ---- Final timing summary ----
-T_TOTAL=$((T5_END - T1_START))
+T_TOTAL=$((T7_END - T1_START))
 echo ""
 echo "======================================================================"
 echo "EQUITY PRE-TRAINING PIPELINE COMPLETE"
@@ -324,6 +375,8 @@ echo "  Step 2 (granularity):     $((T2_END - T2_START))s"
 echo "  Step 3 (calibration):     $((T3_END - T3_START))s"
 echo "  Step 4 (grid):            $((T4_END - T4_START))s"
 echo "  Step 5 (backtest v2):     $((T5_END - T5_START))s"
+echo "  Step 6 (roughness):       $((T6_END - T6_START))s"
+echo "  Step 7 (CIR fixes+ACI):  $((T7_END - T7_START))s"
 echo "  Total:                    ${T_TOTAL}s"
 echo "  Finished:                 $(date)"
 echo ""

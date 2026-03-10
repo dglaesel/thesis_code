@@ -159,6 +159,41 @@ T7_END=$(date +%s)
 echo "[step7] done in $((T7_END - T7_START))s"
 
 # ============================================================
+# Step 8: Roughness Diagnostics
+# ============================================================
+echo ""
+echo "========== Step 8/9: Roughness Diagnostics =========="
+T8_START=$(date +%s)
+
+python -m scripts.pretraining.run_roughness_diagnostics \
+    --data "${ADJ_DATA}/petroleum/hourly.csv" \
+    --output "${ADJ_RESULTS}/petroleum/roughness" \
+    --pair-name "HO_RB" \
+    --freq "1h" \
+    || echo "[step8] WARNING: roughness diagnostics failed"
+
+T8_END=$(date +%s)
+echo "[step8] done in $((T8_END - T8_START))s"
+
+# ============================================================
+# Step 9: CIR Bias Correction + ACI
+# ============================================================
+echo ""
+echo "========== Step 9/9: CIR Bias Correction + ACI =========="
+T9_START=$(date +%s)
+
+python -m scripts.pretraining.run_cir_fixes \
+    --calibrations "${ADJ_RESULTS}/petroleum/calibrations.json" \
+    --backtest "${ADJ_RESULTS}/petroleum/backtest_v2.json" \
+    --output "${ADJ_RESULTS}/petroleum/cir_fixes" \
+    --asset-class petroleum \
+    --horizons "horizon_1d" "horizon_5d" "horizon_10d" \
+    || echo "[step9] WARNING: CIR bias correction failed"
+
+T9_END=$(date +%s)
+echo "[step9] done in $((T9_END - T9_START))s"
+
+# ============================================================
 # Auto-tar all results
 # ============================================================
 echo ""
@@ -323,7 +358,7 @@ print('  6. If grid changed materially → retrain (STOP 4)')
 # ============================================================
 # Final Timing
 # ============================================================
-T_TOTAL=$((T7_END - T1_START))
+T_TOTAL=$((T9_END - T1_START))
 echo ""
 echo "============================================"
 echo " Full Pipeline Complete"
@@ -335,5 +370,7 @@ echo "  Step 4 (calibration):      $((T4_END - T4_START))s"
 echo "  Step 5 (backtest v2):      $((T5_END - T5_START))s"
 echo "  Step 6 (grid):             $((T6_END - T6_START))s"
 echo "  Step 7 (seasonal+coint):   $((T7_END - T7_START))s"
+echo "  Step 8 (roughness):        $((T8_END - T8_START))s"
+echo "  Step 9 (CIR fixes+ACI):   $((T9_END - T9_START))s"
 echo "  Total:                     ${T_TOTAL}s"
 echo "  Finished:                  $(date)"
