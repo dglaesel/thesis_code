@@ -14,7 +14,7 @@ For each (frequency, K) combination, computes:
 
 Key differences from equities version:
   - 24/7 trading: no RTH filter, 288 bars/day at 5-min
-  - Spread column pre-computed with Kalman hedge ratio in bars_5m.parquet
+  - Spread column pre-computed with Kalman hedge ratio in bars_5m.csv
   - Frequencies: 5min (288/day), 15min (96/day), 30min (48/day), 1h (24/day)
   - K values: [144, 288, 576, 864, 1440] = [0.5, 1, 2, 3, 5] days
   - IS/OOS split: IS = start to 2022-12-31, OOS = 2023-01-01+
@@ -805,10 +805,10 @@ def main():
     print("=" * 70)
 
     pair_dir = os.path.join(args.data_dir, args.pair)
-    bars_path = os.path.join(pair_dir, "bars_5m.parquet")
+    bars_path = os.path.join(pair_dir, "bars_5m.csv")
     if not os.path.exists(bars_path):
         print(f"\n  ERROR: {bars_path} not found.")
-        print(f"  Run crypto_prepare_data.py first to create the parquet file.")
+        print(f"  Run crypto_prepare_data.py first to create the bars file.")
         sys.exit(1)
 
     results = {args.pair: sweep_pair(args.pair, args.data_dir)}
@@ -817,9 +817,8 @@ def main():
     print_comparison(results)
 
     # Save JSON
-    pair_out_dir = os.path.join(args.out_dir, args.pair)
-    os.makedirs(pair_out_dir, exist_ok=True)
-    out_path = os.path.join(pair_out_dir, "granularity_sweep.json")
+    os.makedirs(args.out_dir, exist_ok=True)
+    out_path = os.path.join(args.out_dir, "granularity_sweep.json")
 
     # Convert any remaining numpy types for JSON serialization
     def _json_safe(obj):

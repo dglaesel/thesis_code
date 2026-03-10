@@ -56,11 +56,8 @@ def load_databento_1min(path: str) -> pd.DataFrame:
     df = pd.read_csv(
         path,
         usecols=["timestamp", "open", "high", "low", "close", "volume"],
-        parse_dates=["timestamp"],
     )
-    # Ensure UTC
-    if df["timestamp"].dt.tz is None:
-        df["timestamp"] = df["timestamp"].dt.tz_localize("UTC")
+    df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
     df = df.sort_values("timestamp").reset_index(drop=True)
     return df
 

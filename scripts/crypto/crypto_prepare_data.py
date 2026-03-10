@@ -1,7 +1,7 @@
 """Prepare crypto data: align bars, compute spreads, RV, funding rates.
 
 Input:  raw CSVs from crypto_download_data.py
-Output: data/crypto/processed/SOL_ETH/bars_5m.parquet, daily_rv.csv, etc.
+Output: data/crypto/processed/SOL_ETH/bars_5m.csv, daily_rv.csv, etc.
 
 Usage:
     python scripts/crypto/crypto_prepare_data.py --config config/crypto.yaml

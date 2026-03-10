@@ -382,7 +382,7 @@ def calibrate_pair(
     has_intraday = os.path.exists(intraday_path)
     if has_intraday:
         intraday_df = pd.read_csv(intraday_path)
-        intraday_df["timestamp"] = pd.to_datetime(intraday_df["timestamp"])
+        intraday_df["timestamp"] = pd.to_datetime(intraday_df["timestamp"], utc=True)
         intraday_df["date"] = intraday_df["timestamp"].dt.date
         print(f"  Loaded {freq}/aligned.csv: {len(intraday_df)} rows")
     else:
