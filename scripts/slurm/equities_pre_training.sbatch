@@ -6,8 +6,8 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=48G
 #SBATCH --time=04:00:00
-#SBATCH --output=logs/equities_pre_training_%j.out
-#SBATCH --error=logs/equities_pre_training_%j.err
+#SBATCH --output=results/slurm/eq_pre_train_%j.out
+#SBATCH --error=results/slurm/eq_pre_train_%j.err
 
 ###############################################################################
 # Equity Pre-Training Pipeline (V/MA + XLF/VFH)
@@ -31,20 +31,16 @@
 
 set -euo pipefail
 
-WS="/pfs/work9/workspace/scratch/ma_dglaesel-thesis/thesis-empirical"
-cd "${WS}"
-
-# Load Python
-if [ -f .python_module ]; then
-    source .python_module
-else
-    module load devel/python/3.11
-fi
+WS_NAME=${WS_NAME:-thesis}
+PROJECT_DIR="$(ws_find ${WS_NAME})/thesis-empirical"
+cd "${PROJECT_DIR}"
+module load "$(cat .compiler_module)"
+module load "$(cat .python_module)"
 source venv/bin/activate
 
 export PYTHONUNBUFFERED=1
 
-mkdir -p logs results/equities
+mkdir -p results/slurm results/equities
 
 PAIRS="V_MA XLF_VFH"
 FREQS="5min 15min 30min"
