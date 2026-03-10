@@ -1041,24 +1041,27 @@ class BacktestRunner:
             # Print summary
             print(f"\n  --- {horizon_key} summary ---")
             if windows:
+                def _fmt(v, spec=".3f"):
+                    return f"{v:{spec}}" if v is not None else "N/A"
+
                 print(
                     f"  All ({len(windows)}): "
-                    f"cov={summary['mean_coverage']:.3f}  "
-                    f"vr={summary['mean_variance_ratio']:.3f}  "
-                    f"crps={summary['mean_crps']:.4f}"
+                    f"cov={_fmt(summary['mean_coverage'])}  "
+                    f"vr={_fmt(summary['mean_variance_ratio'])}  "
+                    f"crps={_fmt(summary['mean_crps'], '.4f')}"
                 )
                 print(
                     f"  Normal ({summary['normal_n']}, "
                     f"excl {summary['n_blowup_rho']} blowups): "
-                    f"cov={summary['normal_coverage']:.3f}  "
-                    f"vr={summary['normal_variance_ratio']:.3f}"
+                    f"cov={_fmt(summary['normal_coverage'])}  "
+                    f"vr={_fmt(summary['normal_variance_ratio'])}"
                 )
                 if summary.get("trimmed_n"):
                     print(
                         f"  Trimmed ({summary['trimmed_n']}): "
-                        f"cov={summary['trimmed_coverage']:.3f}  "
+                        f"cov={_fmt(summary['trimmed_coverage'])}  "
                         f"vr_med="
-                        f"{summary.get('trimmed_variance_ratio_median', 'N/A')}"
+                        f"{_fmt(summary.get('trimmed_variance_ratio_median'))}"
                     )
                 print(
                     f"  Pooled PIT: n={summary['pooled_pit_n']}, "

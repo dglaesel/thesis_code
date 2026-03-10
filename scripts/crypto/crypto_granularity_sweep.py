@@ -89,7 +89,7 @@ PETROLEUM_REFERENCE = {
     "half_life_days": None,
 }
 
-IS_OOS_CUTOFF = pd.Timestamp("2023-01-01", tz="UTC")
+IS_OOS_CUTOFF_DEFAULT = pd.Timestamp("2023-01-01", tz="UTC")
 
 
 # ---------------------------------------------------------------------------
@@ -431,8 +431,11 @@ def resample_bars(df_5m: pd.DataFrame, freq: str) -> pd.DataFrame:
 def sweep_pair(
     pair_name: str,
     data_dir: str,
+    is_oos_cutoff: pd.Timestamp = None,
 ) -> dict:
     """Run granularity sweep for one crypto pair."""
+    if is_oos_cutoff is None:
+        is_oos_cutoff = IS_OOS_CUTOFF_DEFAULT
 
     pair_dir = os.path.join(data_dir, pair_name)
     bars_path = os.path.join(pair_dir, "bars_5m.csv")
@@ -468,7 +471,7 @@ def sweep_pair(
         df_5m["spread"] = spread_5m
 
     # IS/OOS split info
-    is_mask = df_5m["timestamp"] < IS_OOS_CUTOFF
+    is_mask = df_5m["timestamp"] < is_oos_cutoff
     n_is = int(is_mask.sum())
     n_oos = n_bars_total - n_is
 
@@ -494,7 +497,7 @@ def sweep_pair(
         "n_bars_5m": n_bars_total,
         "n_days": n_days_total,
         "date_range": f"{date_start.date()} to {date_end.date()}",
-        "is_oos_cutoff": str(IS_OOS_CUTOFF.date()),
+        "is_oos_cutoff": str(is_oos_cutoff.date()),
         "n_bars_IS": n_is,
         "n_bars_OOS": n_oos,
         "spread_source": "Kalman (pre-computed)" if has_spread else "OLS (fallback)",
@@ -511,7 +514,7 @@ def sweep_pair(
     print(f"  Total 5m bars:  {n_bars_total:,}")
     print(f"  Calendar days:  {n_days_total}")
     print(f"  Date range:     {date_start.date()} to {date_end.date()}")
-    print(f"  IS / OOS:       {n_is:,} / {n_oos:,} bars (cutoff {IS_OOS_CUTOFF.date()})")
+    print(f"  IS / OOS:       {n_is:,} / {n_oos:,} bars (cutoff {is_oos_cutoff.date()})")
     print(f"  Spread source:  {'Kalman (pre-computed)' if has_spread else 'OLS (fallback)'}")
     print(f"  Mean hedge:     {mean_hedge:.4f}" if np.isfinite(mean_hedge) else "  Mean hedge:     N/A")
     print(f"  HL (daily):     {hl_daily:.1f} days" if np.isfinite(hl_daily) else "  HL (daily):     inf")
@@ -794,14 +797,24 @@ def main():
         "--out-dir", default="results/crypto",
         help="Directory for sweep results",
     )
+    parser.add_argument(
+        "--oos-start", default=None,
+        help="OOS start date (e.g. 2024-07-01). Default: 2023-01-01",
+    )
     args = parser.parse_args()
+
+    # Parse OOS cutoff
+    if args.oos_start:
+        oos_cutoff = pd.Timestamp(args.oos_start, tz="UTC")
+    else:
+        oos_cutoff = IS_OOS_CUTOFF_DEFAULT
 
     print("=" * 70)
     print("CRYPTO GRANULARITY SWEEP (24/7 TRADING)")
     print(f"  Pair: {args.pair}")
     print(f"  Frequencies: {FREQUENCIES}")
     print(f"  K (days): {K_DAYS} -> K (5min bars): {K_VALUES_5MIN}")
-    print(f"  IS/OOS cutoff: {IS_OOS_CUTOFF.date()}")
+    print(f"  IS/OOS cutoff: {oos_cutoff.date()}")
     print("=" * 70)
 
     pair_dir = os.path.join(args.data_dir, args.pair)
@@ -811,7 +824,7 @@ def main():
         print(f"  Run crypto_prepare_data.py first to create the bars file.")
         sys.exit(1)
 
-    results = {args.pair: sweep_pair(args.pair, args.data_dir)}
+    results = {args.pair: sweep_pair(args.pair, args.data_dir, is_oos_cutoff=oos_cutoff)}
 
     # Print comparison tables
     print_comparison(results)

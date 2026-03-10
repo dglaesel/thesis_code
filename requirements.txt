@@ -1,8 +1,11 @@
 torch>=2.0
 iisignature @ git+https://github.com/bottler/iisignature.git@ee9c1ec3a5fde539e854b7e8a3fb92195b506817
 numpy
+pandas
 scipy
+statsmodels
 matplotlib
 pyyaml
 tqdm
 pytest
+requests
