@@ -252,12 +252,24 @@ if os.path.exists(bt_path):
     for horizon_key, hdata in bt.items():
         if isinstance(hdata, dict) and 'summary' in hdata:
             s = hdata['summary']
-            print(f'  {horizon_key}:')
-            print(f'    coverage_90={s.get(\"mean_coverage\",\"?\"):.3f}  '
-                  f'rmse={s.get(\"mean_rmse\",\"?\"):.4f}  '
-                  f'var_ratio={s.get(\"mean_variance_ratio\",\"?\"):.3f}  '
-                  f'energy={s.get(\"mean_energy_score\",\"?\"):.4f}  '
-                  f'PIT_KS_p={s.get(\"mean_pit_ks_pvalue\",\"?\"):.3f}')
+            gran = s.get('eval_granularity', 'daily')
+            h_meth = s.get('h_method', 'log_qv')
+            n_all = s.get('n_eval_windows', 0)
+            n_blowup = s.get('n_blowup_rho', 0)
+            n_clamp = s.get('n_hedge_clamped', 0)
+            n_rv = s.get('n_rv_scaled', 0)
+            print(f'  {horizon_key} ({gran}, H={h_meth}):')
+            mc = s.get('mean_coverage')
+            nc = s.get('normal_coverage')
+            vr = s.get('mean_variance_ratio')
+            crps = s.get('mean_crps')
+            pit_p = s.get('pooled_pit_ks_pvalue')
+            print(f'    all({n_all}): cov={mc:.3f}  vr={vr:.3f}  crps={crps:.4f}' if mc else f'    no data')
+            if nc is not None:
+                print(f'    normal({n_all-n_blowup}): cov={nc:.3f}')
+            if pit_p is not None:
+                print(f'    pooled PIT KS p={pit_p:.4f}  (n={s.get(\"pooled_pit_n\",0)})')
+            print(f'    fixes: {n_clamp} hedge-clamped, {n_rv} rv-scaled, {n_blowup} blowups detected')
 
 # --- Grid summary ---
 grid_path = os.path.join(ADJ_RESULTS, 'petroleum', 'param_grid.json')
@@ -301,7 +313,7 @@ print('DECISION CHECKLIST')
 print('='*70)
 print('  1. Ratio adjustment: Are roll-day |dZ| reduced? (check verification plots)')
 print('  2. H estimators: Do they agree? (look at std across 7 estimators)')
-print('  3. Backtest v2: coverage ~90%? PIT KS p > 0.05? var_ratio ~1.0?')
+print('  3. Backtest v2: normal_coverage ~90%? pooled PIT p > 0.05? var_ratio ~1.0?')
 print('  4. Grid: compare n_points and d_eff vs unadjusted grid')
 print('  5. Cointegration: did adjustment + deseasonalization improve ADF%?')
 print('  6. If grid changed materially → retrain (STOP 4)')

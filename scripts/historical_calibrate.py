@@ -561,6 +561,11 @@ def calibrate_pair(
                 )
             current_beta = kalman_beta
 
+        # Enforce economic bounds on hedge ratio
+        # HO/RB are both refined CL products — β must be positive and moderate
+        beta_unclamped = current_beta
+        current_beta = float(np.clip(current_beta, 0.3, 2.0))
+
         # --- Structural updates: kappa0 + CIR (quarterly, 252-day) ---
         if day_idx - last_structural_update >= structural_update_freq:
             struct_start = max(0, day_idx - lookback_kappa)
@@ -707,6 +712,7 @@ def calibrate_pair(
             "n_bars": len(spread_hourly),
             # Hedge ratio
             "hedge_ratio": round(current_beta, 6),
+            "hedge_ratio_unclamped": round(beta_unclamped, 6),
             "coint_pvalue": round(coint_p, 6),
             "hedge_ratio_method": "kalman" if use_kalman_hedge and kalman_initialised else "engle_granger",
             "hedge_ratio_uncertainty": round(kalman_P, 8) if kalman_P is not None else None,
