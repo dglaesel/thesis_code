@@ -20,3 +20,4 @@ CLAUDE.md
 *.plan.md
 data/
 results/
+*.tar.gz
