@@ -82,7 +82,7 @@ vol_32:
   alpha_ceil: 30.0
 
 # --- Windowed log-signatures ---
-windows_bars: [36, 144, 576]   # 3h, 12h, 2d
+windows_bars: [12, 36, 144]    # 1h, 3h, 12h — recent moves matter most in crypto
 
 # --- Training ---
 training:

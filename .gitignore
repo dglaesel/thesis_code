@@ -12,8 +12,11 @@ env/
 *.swo
 .DS_Store
 Thumbs.db
-results/
-data/
 *.log
 wandb/
 .ipynb_checkpoints/
+.claude/
+CLAUDE.md
+*.plan.md
+data/
+results/

@@ -9,7 +9,8 @@ Uses the SAME calibration methods as the petroleum reference implementation:
 Architecture mirrors historical_calibrate.py:
   - Tier 1 (structural, weekly, 90-day lookback): kappa0 via Andrews median-unbiased;
     3/2 vol params from daily RV via log-OU + Kendall
-  - Tier 2 (state, every 6h = 72 bars, 30-day lookback): mu, V0, H (log-QV + variogram),
+  - Tier 2 (state, every 6h = 72 bars, 30-day lookback): mu, V0,
+    H (7 estimators: Whittle, log-QV, seg-sig, DFA, R/S, variogram, GPH),
     Kalman hedge ratio (incremental)
 
 Usage:
@@ -40,6 +41,7 @@ from scripts.historical_calibrate import (
     estimate_H_log_qv,
     estimate_ou_discrete,
 )
+from scripts.historical_data import estimate_hurst_whittle
 from src.three_halves_vol import calibrate_32_moments, calibrate_32_qmle
 
 
@@ -75,6 +77,156 @@ def estimate_H_variogram(
         return 0.5
     slope = float(x_dm @ (y - y.mean()) / denom)
     return float(np.clip(slope / 2.0, 0.01, 0.99))
+
+
+# ---------------------------------------------------------------------------
+# Segmented level-2 log-signature polynomial coefficients (W=100 segments)
+# np.polyval format: [c3, c2, c1, c0]
+# ---------------------------------------------------------------------------
+SEG_SIG_W100_COEFFS = np.array([0.002104, 0.030056, -0.031219, -0.224082])
+
+
+# ---------------------------------------------------------------------------
+# H estimation via segmented level-2 log-signature (W=100 segments)
+# ---------------------------------------------------------------------------
+def estimate_H_seg_sig_w100(spread: np.ndarray) -> float:
+    """H from segmented level-2 log-signature with W=100 segments.
+
+    Divides the path (t, spread) into W=100 equal segments, computes the
+    level-2 log-signature (Levy area) per segment, sums |Levy areas|,
+    then applies a cubic polynomial to log(sum) to estimate H.
+    """
+    try:
+        import iisignature
+    except ImportError:
+        return np.nan
+
+    n = len(spread)
+    W = 100
+    ws = n // W  # samples per segment
+    if ws < 2:
+        return np.nan
+
+    t = np.linspace(0, 1, n)
+    path = np.column_stack([t, spread])
+    s_prep = iisignature.prepare(2, 2)  # dim=2, level=2
+
+    acc = 0.0
+    for w_idx in range(W):
+        i0 = w_idx * ws
+        i1 = min(i0 + ws, n - 1) + 1
+        ls = iisignature.logsig(path[i0:i1], s_prep)
+        acc += abs(ls[2])  # |Levy area|
+
+    if acc <= 0:
+        return np.nan
+    return float(np.clip(np.polyval(SEG_SIG_W100_COEFFS, np.log(acc)), 0.05, 0.95))
+
+
+# ---------------------------------------------------------------------------
+# Classical H estimators (pure numpy, from h_estimator_worker.py)
+# All take INCREMENTS (np.diff(spread)) as input.
+# ---------------------------------------------------------------------------
+def h_dfa(x, scales=None):
+    """Detrended Fluctuation Analysis on increments -> H."""
+    N = len(x)
+    y = np.cumsum(x - np.mean(x))
+    if scales is None:
+        scales = np.unique(np.logspace(
+            np.log10(10), np.log10(N // 4), num=20, dtype=int))
+        scales = scales[scales >= 4]
+    if len(scales) < 3:
+        return np.nan
+    fluct = np.zeros(len(scales))
+    for i, n in enumerate(scales):
+        n_seg = N // n
+        if n_seg < 1:
+            fluct[i] = np.nan
+            continue
+        rms = []
+        for seg in range(n_seg):
+            chunk = y[seg * n:(seg + 1) * n]
+            t_local = np.arange(n, dtype=np.float64)
+            coeffs = np.polyfit(t_local, chunk, 1)
+            trend = np.polyval(coeffs, t_local)
+            rms.append(np.sqrt(np.mean((chunk - trend)**2)))
+        fluct[i] = np.mean(rms)
+    valid = ~np.isnan(fluct) & (fluct > 0)
+    if valid.sum() < 3:
+        return np.nan
+    slope, _ = np.polyfit(np.log(scales[valid].astype(float)),
+                          np.log(fluct[valid]), 1)
+    return float(np.clip(slope, 0.01, 0.99))
+
+
+def h_rs(x, scales=None):
+    """Rescaled Range (R/S) on increments -> H."""
+    N = len(x)
+    if scales is None:
+        scales = np.unique(np.logspace(
+            np.log10(10), np.log10(N // 2), num=20, dtype=int))
+        scales = scales[scales >= 4]
+    if len(scales) < 3:
+        return np.nan
+    rs_vals = np.zeros(len(scales))
+    for i, n in enumerate(scales):
+        n_seg = N // n
+        if n_seg < 1:
+            rs_vals[i] = np.nan
+            continue
+        rs_list = []
+        for seg in range(n_seg):
+            chunk = x[seg * n:(seg + 1) * n]
+            m = np.mean(chunk)
+            Y = np.cumsum(chunk - m)
+            R = np.max(Y) - np.min(Y)
+            S = np.std(chunk, ddof=1)
+            if S > 1e-15:
+                rs_list.append(R / S)
+        rs_vals[i] = np.mean(rs_list) if rs_list else np.nan
+    valid = ~np.isnan(rs_vals) & (rs_vals > 0)
+    if valid.sum() < 3:
+        return np.nan
+    slope, _ = np.polyfit(np.log(scales[valid].astype(float)),
+                          np.log(rs_vals[valid]), 1)
+    return float(np.clip(slope, 0.01, 0.99))
+
+
+def h_variogram_incr(x, max_lag=None):
+    """Variogram on increments -> H."""
+    N = len(x)
+    if max_lag is None:
+        max_lag = min(N // 4, 100)
+    lags = np.unique(np.logspace(0, np.log10(max_lag), num=20, dtype=int))
+    lags = lags[lags >= 1]
+    vario = np.zeros(len(lags))
+    for i, lag in enumerate(lags):
+        diffs = x[lag:] - x[:-lag]
+        vario[i] = np.mean(diffs**2)
+    valid = vario > 0
+    if valid.sum() < 3:
+        return np.nan
+    slope, _ = np.polyfit(np.log(lags[valid].astype(float)),
+                          np.log(vario[valid]), 1)
+    return float(np.clip(slope / 2.0, 0.01, 0.99))
+
+
+def h_gph(x, bandwidth=None):
+    """Geweke-Porter-Hudak log-periodogram on increments -> H = d + 0.5."""
+    N = len(x)
+    if bandwidth is None:
+        bandwidth = int(N**0.5)
+    freqs = 2 * np.pi * np.arange(1, bandwidth + 1) / N
+    fft_vals = np.fft.rfft(x - np.mean(x))
+    periodogram = (np.abs(fft_vals)**2 / N)[1:bandwidth + 1]
+    valid = periodogram > 0
+    if valid.sum() < 3:
+        return np.nan
+    log_I = np.log(periodogram[valid])
+    log_freq = np.log(2 * np.sin(freqs[valid] / 2))
+    A = np.column_stack([np.ones(valid.sum()), -2 * log_freq])
+    beta, _, _, _ = np.linalg.lstsq(A, log_I, rcond=None)
+    return float(np.clip(beta[1] + 0.5, 0.01, 0.99))
 
 
 def cir_to_32_params(cir_result: dict, alpha_ceil: float = 30.0) -> dict:
@@ -277,9 +429,17 @@ def calibrate_crypto_pair(
             sigma_resid = float(np.std(np.diff(state_spread))) if len(state_spread) > 1 else 0.0
             rho_ols = 0.99
 
-        # Hurst estimation: log-QV (primary, fast) + variogram (backup)
+        # Hurst estimation: 7 estimators
+        H_whittle = estimate_hurst_whittle(state_spread)
         H_log_qv = estimate_H_log_qv(state_spread)
+        H_seg_sig = estimate_H_seg_sig_w100(state_spread)
         H_variogram = estimate_H_variogram(state_spread, lags=variogram_lags)
+
+        # Classical estimators (on increments)
+        dZ = np.diff(state_spread)
+        H_dfa_val = h_dfa(dZ)
+        H_rs_val = h_rs(dZ)
+        H_gph_val = h_gph(dZ)
 
         # Primary H: variogram (log-QV polynomial gives unreliable values for
         # crypto spread scale; variogram is more robust across scales)
@@ -302,10 +462,15 @@ def calibrate_crypto_pair(
         record = {
             "timestamp": ts,
             "bar_index": int(bar_idx),
-            # Tier 2 state: Hurst
+            # Tier 2 state: Hurst (7 estimators)
             "H": round(H, 4),
+            "H_whittle": round(H_whittle, 4) if np.isfinite(H_whittle) else None,
             "H_log_qv": round(H_log_qv, 4) if not np.isnan(H_log_qv) else None,
+            "H_seg_sig": round(H_seg_sig, 4) if np.isfinite(H_seg_sig) else None,
+            "H_dfa": round(H_dfa_val, 4) if np.isfinite(H_dfa_val) else None,
+            "H_rs": round(H_rs_val, 4) if np.isfinite(H_rs_val) else None,
             "H_variogram": round(H_variogram, 4),
+            "H_gph": round(H_gph_val, 4) if np.isfinite(H_gph_val) else None,
             # Tier 2 state: OU
             "mu": round(mu, 6),
             "rho_ols": round(rho_ols, 6),
@@ -350,14 +515,14 @@ def main():
 
     if calibrations:
         H_vals = [c["H"] for c in calibrations]
-        H_qv = [c["H_log_qv"] for c in calibrations if c["H_log_qv"] is not None]
-        H_var = [c["H_variogram"] for c in calibrations]
         kappa_vals = [c["kappa0"] for c in calibrations if c["kappa0"] is not None]
         hedge_vals = [c["hedge_ratio"] for c in calibrations]
         print(f"  H (primary) range: [{min(H_vals):.3f}, {max(H_vals):.3f}], mean={np.mean(H_vals):.3f}")
-        if H_qv:
-            print(f"  H_log_qv range: [{min(H_qv):.3f}, {max(H_qv):.3f}], mean={np.mean(H_qv):.3f}")
-        print(f"  H_variogram range: [{min(H_var):.3f}, {max(H_var):.3f}], mean={np.mean(H_var):.3f}")
+        for h_key in ["H_whittle", "H_log_qv", "H_seg_sig", "H_dfa",
+                       "H_rs", "H_variogram", "H_gph"]:
+            h_vals = [c[h_key] for c in calibrations if c.get(h_key) is not None]
+            if h_vals:
+                print(f"  {h_key:15s} range: [{min(h_vals):.3f}, {max(h_vals):.3f}], mean={np.mean(h_vals):.3f}")
         if kappa_vals:
             print(f"  kappa0 range: [{min(kappa_vals):.2f}, {max(kappa_vals):.2f}], mean={np.mean(kappa_vals):.2f}")
         print(f"  hedge_ratio range: [{min(hedge_vals):.4f}, {max(hedge_vals):.4f}], mean={np.mean(hedge_vals):.4f}")

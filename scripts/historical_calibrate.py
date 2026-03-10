@@ -54,6 +54,10 @@ BARS_PER_DAY = {"CBOT": len(CBOT_DAY_HOURS), "NYMEX": len(NYMEX_DAY_HOURS)}
 # np.polyval format: [c3, c2, c1, c0]
 LOG_QV_COEFFS = np.array([0.000231, 0.001720, -0.078662, 0.233155])
 
+# seg_sig_w100 polynomial coefficients (Tier 2, from h_estimator aggregate)
+# Segmented level-2 log-signature with W=100 segments
+SEG_SIG_W100_COEFFS = np.array([0.002104, 0.030056, -0.031219, -0.224082])
+
 
 # ---------------------------------------------------------------------------
 # Variable-Δt CIR MLE (extends the fixed-dt version in historical_data.py)
@@ -134,6 +138,149 @@ def estimate_H_log_qv(spread: np.ndarray) -> float:
     if qv <= 0:
         return np.nan
     return float(np.clip(np.polyval(LOG_QV_COEFFS, np.log(qv)), 0.05, 0.95))
+
+
+# ---------------------------------------------------------------------------
+# H estimation via segmented level-2 log-signature (W=100 segments)
+# ---------------------------------------------------------------------------
+def estimate_H_seg_sig_w100(spread: np.ndarray) -> float:
+    """H from segmented level-2 log-signature with W=100 segments.
+
+    Divides the path (t, spread) into W=100 equal segments, computes the
+    level-2 log-signature (Levy area) per segment, sums |Levy areas|,
+    then applies a cubic polynomial to log(sum) to estimate H.
+    """
+    try:
+        import iisignature
+    except ImportError:
+        return np.nan
+
+    n = len(spread)
+    W = 100
+    ws = n // W  # samples per segment
+    if ws < 2:
+        return np.nan
+
+    t = np.linspace(0, 1, n)
+    path = np.column_stack([t, spread])
+    s_prep = iisignature.prepare(2, 2)  # dim=2, level=2
+
+    acc = 0.0
+    for w_idx in range(W):
+        i0 = w_idx * ws
+        i1 = min(i0 + ws, n - 1) + 1
+        ls = iisignature.logsig(path[i0:i1], s_prep)
+        acc += abs(ls[2])  # |Levy area|
+
+    if acc <= 0:
+        return np.nan
+    return float(np.clip(np.polyval(SEG_SIG_W100_COEFFS, np.log(acc)), 0.05, 0.95))
+
+
+# ---------------------------------------------------------------------------
+# Classical H estimators (pure numpy, from h_estimator_worker.py)
+# All take INCREMENTS (np.diff(spread)) as input.
+# ---------------------------------------------------------------------------
+def h_dfa(x, scales=None):
+    """Detrended Fluctuation Analysis on increments -> H."""
+    N = len(x)
+    y = np.cumsum(x - np.mean(x))
+    if scales is None:
+        scales = np.unique(np.logspace(
+            np.log10(10), np.log10(N // 4), num=20, dtype=int))
+        scales = scales[scales >= 4]
+    if len(scales) < 3:
+        return np.nan
+    fluct = np.zeros(len(scales))
+    for i, n in enumerate(scales):
+        n_seg = N // n
+        if n_seg < 1:
+            fluct[i] = np.nan
+            continue
+        rms = []
+        for seg in range(n_seg):
+            chunk = y[seg * n:(seg + 1) * n]
+            t_local = np.arange(n, dtype=np.float64)
+            coeffs = np.polyfit(t_local, chunk, 1)
+            trend = np.polyval(coeffs, t_local)
+            rms.append(np.sqrt(np.mean((chunk - trend)**2)))
+        fluct[i] = np.mean(rms)
+    valid = ~np.isnan(fluct) & (fluct > 0)
+    if valid.sum() < 3:
+        return np.nan
+    slope, _ = np.polyfit(np.log(scales[valid].astype(float)),
+                          np.log(fluct[valid]), 1)
+    return float(np.clip(slope, 0.01, 0.99))
+
+
+def h_rs(x, scales=None):
+    """Rescaled Range (R/S) on increments -> H."""
+    N = len(x)
+    if scales is None:
+        scales = np.unique(np.logspace(
+            np.log10(10), np.log10(N // 2), num=20, dtype=int))
+        scales = scales[scales >= 4]
+    if len(scales) < 3:
+        return np.nan
+    rs_vals = np.zeros(len(scales))
+    for i, n in enumerate(scales):
+        n_seg = N // n
+        if n_seg < 1:
+            rs_vals[i] = np.nan
+            continue
+        rs_list = []
+        for seg in range(n_seg):
+            chunk = x[seg * n:(seg + 1) * n]
+            m = np.mean(chunk)
+            Y = np.cumsum(chunk - m)
+            R = np.max(Y) - np.min(Y)
+            S = np.std(chunk, ddof=1)
+            if S > 1e-15:
+                rs_list.append(R / S)
+        rs_vals[i] = np.mean(rs_list) if rs_list else np.nan
+    valid = ~np.isnan(rs_vals) & (rs_vals > 0)
+    if valid.sum() < 3:
+        return np.nan
+    slope, _ = np.polyfit(np.log(scales[valid].astype(float)),
+                          np.log(rs_vals[valid]), 1)
+    return float(np.clip(slope, 0.01, 0.99))
+
+
+def h_variogram(x, max_lag=None):
+    """Variogram on increments -> H."""
+    N = len(x)
+    if max_lag is None:
+        max_lag = min(N // 4, 100)
+    lags = np.unique(np.logspace(0, np.log10(max_lag), num=20, dtype=int))
+    lags = lags[lags >= 1]
+    vario = np.zeros(len(lags))
+    for i, lag in enumerate(lags):
+        diffs = x[lag:] - x[:-lag]
+        vario[i] = np.mean(diffs**2)
+    valid = vario > 0
+    if valid.sum() < 3:
+        return np.nan
+    slope, _ = np.polyfit(np.log(lags[valid].astype(float)),
+                          np.log(vario[valid]), 1)
+    return float(np.clip(slope / 2.0, 0.01, 0.99))
+
+
+def h_gph(x, bandwidth=None):
+    """Geweke-Porter-Hudak log-periodogram on increments -> H = d + 0.5."""
+    N = len(x)
+    if bandwidth is None:
+        bandwidth = int(N**0.5)
+    freqs = 2 * np.pi * np.arange(1, bandwidth + 1) / N
+    fft_vals = np.fft.rfft(x - np.mean(x))
+    periodogram = (np.abs(fft_vals)**2 / N)[1:bandwidth + 1]
+    valid = periodogram > 0
+    if valid.sum() < 3:
+        return np.nan
+    log_I = np.log(periodogram[valid])
+    log_freq = np.log(2 * np.sin(freqs[valid] / 2))
+    A = np.column_stack([np.ones(valid.sum()), -2 * log_freq])
+    beta, _, _, _ = np.linalg.lstsq(A, log_I, rcond=None)
+    return float(np.clip(beta[1] + 0.5, 0.01, 0.99))
 
 
 # ---------------------------------------------------------------------------
@@ -470,9 +617,6 @@ def calibrate_pair(
         p2 = df.loc[win_mask, f"close_{name_b}"].values
         spread_hourly = np.log(p1) - current_beta * np.log(p2)
 
-        if len(spread_hourly) < 50:
-            continue
-
         # --- Daily closing spread (last bar each day) for state variables ---
         win_df = df.loc[win_mask].copy()
         daily_close = win_df.groupby("date").last()
@@ -480,9 +624,30 @@ def calibrate_pair(
         p2_daily = daily_close[f"close_{name_b}"].values
         spread_daily = np.log(p1_daily) - current_beta * np.log(p2_daily)
 
+        if len(spread_daily) < 10:
+            continue
+
         # --- Hurst estimation (on hourly spread — more data) ---
-        H_whittle = estimate_hurst_whittle(spread_hourly)
-        H_log_qv = estimate_H_log_qv(spread_hourly)
+        if len(spread_hourly) >= 50:
+            H_whittle = estimate_hurst_whittle(spread_hourly)
+            H_log_qv = estimate_H_log_qv(spread_hourly)
+            H_seg_sig = estimate_H_seg_sig_w100(spread_hourly)
+            # Classical estimators (on increments)
+            dZ = np.diff(spread_hourly)
+            H_dfa_val = h_dfa(dZ)
+            H_rs_val = h_rs(dZ)
+            H_vario_val = h_variogram(dZ)
+            H_gph_val = h_gph(dZ)
+        else:
+            # Daily fallback when intraday data is insufficient
+            H_whittle = estimate_hurst_whittle(spread_daily)
+            H_log_qv = estimate_H_log_qv(spread_daily)
+            H_seg_sig = estimate_H_seg_sig_w100(spread_daily)
+            dZ = np.diff(spread_daily)
+            H_dfa_val = h_dfa(dZ)
+            H_rs_val = h_rs(dZ)
+            H_vario_val = h_variogram(dZ)
+            H_gph_val = h_gph(dZ)
 
         # --- Mean-reversion (Tier 2: short-window for mu, state) ---
         dt_daily = 1.0 / 252
@@ -548,6 +713,11 @@ def calibrate_pair(
             # Hurst
             "H_whittle": round(H_whittle, 4) if np.isfinite(H_whittle) else None,
             "H_log_qv": round(H_log_qv, 4) if np.isfinite(H_log_qv) else None,
+            "H_seg_sig": round(H_seg_sig, 4) if np.isfinite(H_seg_sig) else None,
+            "H_dfa": round(H_dfa_val, 4) if np.isfinite(H_dfa_val) else None,
+            "H_rs": round(H_rs_val, 4) if np.isfinite(H_rs_val) else None,
+            "H_variogram": round(H_vario_val, 4) if np.isfinite(H_vario_val) else None,
+            "H_gph": round(H_gph_val, 4) if np.isfinite(H_gph_val) else None,
             # Kappa (backward compatible + new structural fields)
             "kappa0": round(kappa0, 4),
             "kappa0_structural": round(kappa0, 4) if kappa0_method == "andrews" else None,
@@ -636,7 +806,9 @@ def main():
         if calibrations:
             cal_df = pd.DataFrame(calibrations)
             print(f"\n  Parameter summary (all {len(cal_df)} days):")
-            for col in ["H_whittle", "H_log_qv", "kappa0", "kappa0_uncorrected",
+            for col in ["H_whittle", "H_log_qv", "H_seg_sig",
+                         "H_dfa", "H_rs", "H_variogram", "H_gph",
+                         "kappa0", "kappa0_uncorrected",
                          "alpha_cir", "alpha_cir_uncorrected",
                          "theta_cir", "xi_cir"]:
                 vals = cal_df[col].dropna()
