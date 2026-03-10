@@ -176,7 +176,7 @@ def main():
 
     bars_path = os.path.join(proc_dir, config["data"]["bars_file"])
     print(f"Loading bars from {bars_path}...")
-    df = pd.read_parquet(bars_path)
+    df = pd.read_csv(bars_path)
     print(f"  {len(df)} bars")
 
     # Full-sample tests

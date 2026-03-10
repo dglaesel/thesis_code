@@ -265,7 +265,7 @@ def run_crypto_screening(config: dict, out_dir: str) -> dict:
     # ------------------------------------------------------------------
     bars_path = os.path.join(proc_dir, bars_file)
     print(f"Loading 5-min bars from {bars_path}...")
-    bars = pd.read_parquet(bars_path)
+    bars = pd.read_csv(bars_path)
     bars["timestamp"] = pd.to_datetime(bars["timestamp"], utc=True)
     n_total = len(bars)
     print(f"  {n_total} bars, {bars['timestamp'].min()} to {bars['timestamp'].max()}")

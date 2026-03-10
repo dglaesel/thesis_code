@@ -183,7 +183,7 @@ def main():
     os.makedirs(results_dir, exist_ok=True)
 
     bars_path = os.path.join(proc_dir, config["data"]["bars_file"])
-    bars = pd.read_parquet(bars_path)
+    bars = pd.read_csv(bars_path)
     spread = bars["spread"].values
     n_bars = len(spread)
 

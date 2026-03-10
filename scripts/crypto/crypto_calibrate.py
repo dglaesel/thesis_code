@@ -273,7 +273,7 @@ def calibrate_crypto_pair(
     bars_path = os.path.join(proc_dir, config["data"]["bars_file"])
     daily_rv_path = os.path.join(proc_dir, config["data"]["daily_rv_file"])
 
-    bars = pd.read_parquet(bars_path)
+    bars = pd.read_csv(bars_path)
     daily_rv = pd.read_csv(daily_rv_path)
     daily_rv["date"] = pd.to_datetime(daily_rv["date"]).dt.date
 

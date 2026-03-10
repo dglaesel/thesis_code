@@ -180,7 +180,7 @@ def main():
     results_dir = config["results"]["root"]
     precompute_dir = os.path.join(results_dir, "precompute")
 
-    bars = pd.read_parquet(os.path.join(proc_dir, config["data"]["bars_file"]))
+    bars = pd.read_csv(os.path.join(proc_dir, config["data"]["bars_file"]))
     windows = build_walk_forward_windows(bars, config)
     print(f"{len(windows)} walk-forward windows")
 

@@ -483,8 +483,9 @@ def main():
     raw_dir = args.raw_dir
     out_dir = args.out_dir
 
-    # Check raw files exist
-    for _, file_a, file_b, _ in PAIRS:
+    # Check raw files exist (only for requested pairs)
+    pairs_to_process = [p for p in PAIRS if not args.pairs or p[0] in args.pairs]
+    for _, file_a, file_b, _ in pairs_to_process:
         for f in (file_a, file_b):
             path = os.path.join(raw_dir, f)
             if not os.path.exists(path):

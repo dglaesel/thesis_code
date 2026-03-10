@@ -515,7 +515,7 @@ def main():
     results_dir = config["results"]["root"]
     os.makedirs(results_dir, exist_ok=True)
 
-    bars = pd.read_parquet(os.path.join(proc_dir, config["data"]["bars_file"]))
+    bars = pd.read_csv(os.path.join(proc_dir, config["data"]["bars_file"]))
     with open(os.path.join(results_dir, config["results"]["calibrations"])) as f:
         calibrations = json.load(f)
     print(f"Loaded {len(bars)} bars, {len(calibrations)} calibrations")

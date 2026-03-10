@@ -29,7 +29,7 @@ dates:
 data:
   raw_dir: "data/crypto/raw"
   processed_dir: "data/crypto/processed/SOL_ETH"
-  bars_file: "bars_5m.parquet"
+  bars_file: "bars_5m.csv"
   daily_rv_file: "daily_rv.csv"
   windowed_rv_file: "windowed_rv.csv"
   funding_file: "funding_rates.csv"

@@ -435,14 +435,14 @@ def sweep_pair(
     """Run granularity sweep for one crypto pair."""
 
     pair_dir = os.path.join(data_dir, pair_name)
-    bars_path = os.path.join(pair_dir, "bars_5m.parquet")
+    bars_path = os.path.join(pair_dir, "bars_5m.csv")
 
     if not os.path.exists(bars_path):
-        raise FileNotFoundError(f"bars_5m.parquet not found at {bars_path}")
+        raise FileNotFoundError(f"bars_5m.csv not found at {bars_path}")
 
     # --- Load 5-min bar data ---
     print(f"Loading {bars_path}...")
-    df_5m = pd.read_parquet(bars_path)
+    df_5m = pd.read_csv(bars_path)
     df_5m["timestamp"] = pd.to_datetime(df_5m["timestamp"], utc=True)
     df_5m = df_5m.sort_values("timestamp").reset_index(drop=True)
 

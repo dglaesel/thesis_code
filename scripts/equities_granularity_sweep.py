@@ -404,7 +404,7 @@ def sweep_pair(
             continue
 
         df = pd.read_csv(aligned_path)
-        df["timestamp"] = pd.to_datetime(df["timestamp"])
+        df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
         df["date"] = df["timestamp"].dt.date
 
         n_bars = len(df)

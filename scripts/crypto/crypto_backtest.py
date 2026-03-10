@@ -188,7 +188,7 @@ def run_crypto_backtest(
     proc_dir = config["data"]["processed_dir"]
     results_dir = config["results"]["root"]
 
-    bars = pd.read_parquet(os.path.join(proc_dir, config["data"]["bars_file"]))
+    bars = pd.read_csv(os.path.join(proc_dir, config["data"]["bars_file"]))
     spread = bars["spread"].values
     n_bars = len(spread)
 

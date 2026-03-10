@@ -343,10 +343,14 @@ def main():
     gaps = detect_gaps(aligned)
     print(f"  {len(gaps)} gaps > 15 min")
 
-    # 6. Save aligned bars
+    # 6. Save aligned bars (clean up stale parquet if present)
+    stale_parquet = os.path.join(proc_dir, "bars_5m.parquet")
+    if os.path.exists(stale_parquet):
+        os.remove(stale_parquet)
+        print(f"  Removed stale {stale_parquet}")
     bars_path = os.path.join(proc_dir, config["data"]["bars_file"])
     print(f"Saving bars to {bars_path}...")
-    aligned.to_parquet(bars_path, index=False)
+    aligned.to_csv(bars_path, index=False)
 
     # 7. Daily RV
     print("Computing daily RV...")
