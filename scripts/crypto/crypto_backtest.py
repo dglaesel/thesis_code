@@ -103,7 +103,12 @@ def simulate_forward_32_np(
     beta_32 = cal_record.get("beta_32", 10.0) or 10.0
     xi_32 = cal_record.get("xi_32", 0.10) or 0.10
     # Use V0_current (direct 72-bar RV) rather than V0_32 (CIR-mapped, often inflated)
-    V0_32 = cal_record.get("V0_current", cal_record.get("V0_32", 0.01)) or 0.01
+    # Fix: annualize V0_current to match CIR parameter scale (calibrated on annualized daily RV).
+    # V0_current = sum of squared 5-min returns over 72 bars (6h window).
+    # Annualization: bars_per_year / V0_window = 105120 / 72 = 1460.
+    V0_raw = cal_record.get("V0_current", cal_record.get("V0_32", 0.01)) or 0.01
+    V0_ANNUALIZATION = 105120.0 / 72.0  # 1460
+    V0_32 = V0_raw * V0_ANNUALIZATION
 
     if T_forward is None:
         # Default: forward_bars * 5min in years

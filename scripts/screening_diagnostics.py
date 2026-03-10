@@ -134,10 +134,9 @@ def hurst_rs(spread: np.ndarray) -> float:
 
 
 def hurst_variogram(spread: np.ndarray) -> float:
-    """H estimate via variogram on spread increments."""
+    """H estimate via variogram on spread levels (not increments)."""
     from h_estimator_worker import variogram_estimate
-    dZ = np.diff(np.asarray(spread, dtype=np.float64))
-    return float(variogram_estimate(dZ))
+    return float(variogram_estimate(np.asarray(spread, dtype=np.float64)))
 
 
 def hurst_gph(spread: np.ndarray) -> float:

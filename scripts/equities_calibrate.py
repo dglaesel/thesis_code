@@ -191,7 +191,7 @@ def h_rs(x, scales=None):
 
 
 def h_variogram(x, max_lag=None):
-    """Variogram on increments → H."""
+    """Variogram on spread levels → H.  E[|X_{t+lag}-X_t|^2] ~ lag^{2H}."""
     N = len(x)
     if max_lag is None:
         max_lag = min(N // 4, 100)
@@ -586,11 +586,11 @@ def calibrate_pair(
                 H_whittle = estimate_hurst_whittle(spread_intraday)
                 H_log_qv = estimate_H_log_qv(spread_intraday)
                 H_seg_sig = estimate_H_seg_sig_w100(spread_intraday)
-                # Classical estimators (on increments)
+                # Classical estimators (on increments, except variogram on levels)
                 dZ = np.diff(spread_intraday)
                 H_dfa_val = h_dfa(dZ)
                 H_rs_val = h_rs(dZ)
-                H_vario_val = h_variogram(dZ)
+                H_vario_val = h_variogram(spread_intraday)  # levels, not increments
                 H_gph_val = h_gph(dZ)
 
         # --- Daily closing spread (60-day window) for state variables ---
@@ -612,7 +612,7 @@ def calibrate_pair(
             dZ = np.diff(spread_daily)
             H_dfa_val = h_dfa(dZ)
             H_rs_val = h_rs(dZ)
-            H_vario_val = h_variogram(dZ)
+            H_vario_val = h_variogram(spread_daily)  # levels, not increments
             H_gph_val = h_gph(dZ)
             n_bars = len(spread_daily)
 

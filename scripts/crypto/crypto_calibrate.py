@@ -248,6 +248,14 @@ def cir_to_32_params(cir_result: dict, alpha_ceil: float = 30.0) -> dict:
     beta_32 = alpha_cir / theta_cir if theta_cir > 1e-12 else 10.0
     xi_32 = xi_cir / math.sqrt(theta_cir) if theta_cir > 1e-12 else 0.30
 
+    # Fix: Feller post-mapping check.  Require 2*alpha_32*beta_32 > xi_32^2
+    # to ensure the reciprocal CIR (Y=1/V) stays strictly positive.
+    # If violated, reduce xi_32 to the Feller boundary (with 5% safety margin).
+    feller_lhs = 2.0 * alpha_32 * beta_32
+    feller_violated = feller_lhs <= xi_32 ** 2
+    if feller_violated:
+        xi_32 = math.sqrt(0.95 * feller_lhs)  # 5% safety margin below boundary
+
     return {
         "alpha_32": round(float(alpha_32), 4),
         "beta_32": round(float(beta_32), 4),
@@ -255,7 +263,7 @@ def cir_to_32_params(cir_result: dict, alpha_ceil: float = 30.0) -> dict:
         "V0_32": round(float(V0), 8),
         "theta_equiv": round(float(theta_cir), 8),
         "method": cir_result.get("method", "cir_log_ou"),
-        "feller_satisfied": cir_result.get("feller_satisfied", True),
+        "feller_satisfied": not feller_violated,
     }
 
 
@@ -429,6 +437,12 @@ def calibrate_crypto_pair(
             sigma_resid = float(np.std(np.diff(state_spread))) if len(state_spread) > 1 else 0.0
             rho_ols = 0.99
 
+        # Fix: clamp mu to ±3*sigma of current spread value.
+        # When rho_ols → 1, mu = c/(1-rho) can explode to nonsensical values.
+        z_now = float(spread[bar_idx])
+        spread_std = float(np.std(state_spread)) if len(state_spread) > 1 else 1.0
+        mu = float(np.clip(mu, z_now - 3.0 * spread_std, z_now + 3.0 * spread_std))
+
         # Hurst estimation: 7 estimators
         H_whittle = estimate_hurst_whittle(state_spread)
         H_log_qv = estimate_H_log_qv(state_spread)
@@ -441,9 +455,17 @@ def calibrate_crypto_pair(
         H_rs_val = h_rs(dZ)
         H_gph_val = h_gph(dZ)
 
-        # Primary H: variogram (log-QV polynomial gives unreliable values for
-        # crypto spread scale; variogram is more robust across scales)
-        H = H_variogram if not np.isnan(H_variogram) else H_log_qv
+        # Fix: Primary H = median of {DFA, R/S, Variogram, GPH}.
+        # Excludes LogQV and SegSig — their polynomial coefficients were calibrated
+        # for petroleum spread scales and produce H~0.05 garbage on crypto.
+        H_candidates = [v for v in [H_dfa_val, H_rs_val, H_variogram, H_gph_val]
+                        if np.isfinite(v)]
+        if len(H_candidates) >= 2:
+            H = float(np.median(H_candidates))
+        elif H_candidates:
+            H = H_candidates[0]
+        else:
+            H = 0.5  # fallback: Markovian
 
         # Current V0 from recent RV (last 72 bars = 6h)
         recent = spread[max(0, bar_idx - 72):bar_idx]

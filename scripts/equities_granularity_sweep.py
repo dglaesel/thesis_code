@@ -198,7 +198,7 @@ def h_rs(x, scales=None):
 
 
 def h_variogram(x, max_lag=None):
-    """Variogram on increments → H.  E[|x_{t+lag}-x_t|^2] ~ lag^{2H}."""
+    """Variogram on spread levels → H.  E[|X_{t+lag}-X_t|^2] ~ lag^{2H}."""
     N = len(x)
     if max_lag is None:
         max_lag = min(N // 4, 100)
@@ -423,11 +423,11 @@ def sweep_pair(
         H_logqv = estimate_H_log_qv(spread_bars)
         H_segsig = estimate_H_seg_sig_w100(spread_bars)
 
-        # Classical H estimators (on increments)
+        # Classical H estimators (on increments, except variogram on levels)
         dZ = np.diff(spread_bars)
         H_dfa_val = h_dfa(dZ)
         H_rs_val = h_rs(dZ)
-        H_vario_val = h_variogram(dZ)
+        H_vario_val = h_variogram(spread_bars)  # levels, not increments
         H_gph_val = h_gph(dZ)
 
         # Multi-scale segmented signatures (roughness at different scales)

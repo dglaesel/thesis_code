@@ -51,12 +51,14 @@ eta: 0.0
 c: 0.0009                   # Binance taker fee
 Q_0: 0.0
 
-# --- Hedge ratio (Kalman only, no OLS) ---
+# --- Hedge ratio (mean-reverting Kalman, no hard clamp) ---
 hedge:
   method: "kalman"
-  kalman_delta: 5.0e-4
-  kalman_Ve: 1.0e-3
+  kalman_delta: 1.0e-6          # process noise (was 5e-4; 500x smoother)
+  kalman_Ve: 1.0e-3             # observation noise
   init_window: 2880
+  kalman_phi: 0.9999            # AR(1) coeff; half-life ~24 days at 5-min bars
+  kalman_beta_prior: 1.0        # economic anchor (both are crypto L1 assets)
 
 # --- Calibration ---
 calibration:
@@ -79,7 +81,7 @@ calibration:
 vol_32:
   qmle_horizon: 5
   moments_fallback: true
-  alpha_ceil: 30.0
+  alpha_ceil: 100.0            # raised from 30.0 — crypto CIR mean-reversion can be much faster
 
 # --- Windowed log-signatures ---
 windows_bars: [12, 36, 144]    # 1h, 3h, 12h — recent moves matter most in crypto

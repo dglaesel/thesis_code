@@ -85,31 +85,49 @@ def _kalman_update_returns(
     beta_prev: float, P_prev: float,
     dlp_a: float, dlp_b: float,
     delta: float, Ve: float,
+    phi: float = 1.0,
+    beta_prior: float = 1.0,
 ) -> tuple[float, float]:
-    """Single Kalman step on log-return observations: dlp_a = beta * dlp_b + eps."""
-    P_pred = P_prev + delta
+    """Single Kalman step with mean-reverting state equation.
+
+    State: beta_t = phi * beta_{t-1} + (1-phi) * beta_prior + w_t
+    Obs:   dlp_a = beta_t * dlp_b + eps_t
+
+    When phi=1.0 this reduces to the standard random-walk Kalman.
+    For phi<1, beta is pulled toward beta_prior, providing a soft
+    constraint that replaces hard clamping.
+    """
+    # Predict (mean-reverting state equation)
+    beta_pred = phi * beta_prev + (1.0 - phi) * beta_prior
+    P_pred = phi ** 2 * P_prev + delta
+    # Update
     S = dlp_b * P_pred * dlp_b + Ve
     if abs(S) < 1e-30:
-        return beta_prev, P_pred
+        return beta_pred, P_pred
     K = P_pred * dlp_b / S
-    innovation = dlp_a - beta_prev * dlp_b
-    beta_new = beta_prev + K * innovation
+    innovation = dlp_a - beta_pred * dlp_b
+    beta_new = beta_pred + K * innovation
     P_new = (1.0 - K * dlp_b) * P_pred
     return float(beta_new), float(P_new)
 
 
 def compute_kalman_hedge_and_spread(
     aligned: pd.DataFrame,
-    kalman_delta: float = 5e-4,
+    kalman_delta: float = 1e-6,
     kalman_Ve: float = 1e-3,
     init_window: int = 2880,
+    kalman_phi: float = 0.9999,
+    kalman_beta_prior: float = 1.0,
 ) -> pd.DataFrame:
     """Compute Kalman hedge ratio and spread from aligned bar data.
 
     Runs the Kalman filter on LOG-RETURNS (not levels) to avoid the scale
-    mismatch between SOL and ETH log-prices. This is the crypto-specific
-    version; the petroleum pipeline uses the levels-based Kalman which works
-    fine for similarly-scaled commodity prices.
+    mismatch between SOL and ETH log-prices.  Uses a mean-reverting state
+    equation: beta_t = phi*beta_{t-1} + (1-phi)*beta_prior + noise, which
+    provides a soft anchor toward the economic prior without hard clamping.
+
+    With phi=0.9999 at 5-min bars, the half-life of reversion to beta_prior
+    is ~24 days.  Set phi=1.0 to recover the standard random-walk Kalman.
     """
     lp_a = np.log(aligned["close_a"].values)
     lp_b = np.log(aligned["close_b"].values)
@@ -124,17 +142,18 @@ def compute_kalman_hedge_and_spread(
         dlp_a = np.diff(lp_a[:init_n])
         dlp_b = np.diff(lp_b[:init_n])
         denom = float(dlp_b @ dlp_b)
-        beta[0] = float(dlp_b @ dlp_a / denom) if denom > 1e-30 else 1.0
+        beta[0] = float(dlp_b @ dlp_a / denom) if denom > 1e-30 else kalman_beta_prior
     else:
-        beta[0] = 1.0
+        beta[0] = kalman_beta_prior
     P[0] = 1.0
 
-    # Kalman on returns
+    # Kalman on returns with mean-reverting state
     for t in range(1, n):
         da = lp_a[t] - lp_a[t - 1]
         db = lp_b[t] - lp_b[t - 1]
         beta[t], P[t] = _kalman_update_returns(
-            beta[t - 1], P[t - 1], da, db, kalman_delta, kalman_Ve,
+            beta[t - 1], P[t - 1], da, db,
+            kalman_delta, kalman_Ve, kalman_phi, kalman_beta_prior,
         )
 
     spread = lp_a - beta * lp_b
@@ -310,6 +329,8 @@ def main():
     sym_b = config["pair"]["asset_b"]
     kalman_delta = config["hedge"]["kalman_delta"]
     kalman_Ve = config["hedge"]["kalman_Ve"]
+    kalman_phi = config["hedge"].get("kalman_phi", 1.0)
+    kalman_beta_prior = config["hedge"].get("kalman_beta_prior", 1.0)
 
     os.makedirs(proc_dir, exist_ok=True)
 
@@ -329,7 +350,10 @@ def main():
 
     # 3. Compute Kalman hedge ratio and spread
     print("Computing Kalman hedge ratio and spread...")
-    aligned = compute_kalman_hedge_and_spread(aligned, kalman_delta, kalman_Ve)
+    aligned = compute_kalman_hedge_and_spread(
+        aligned, kalman_delta, kalman_Ve,
+        kalman_phi=kalman_phi, kalman_beta_prior=kalman_beta_prior,
+    )
 
     # 4. Load and merge funding rates
     print("Loading funding rates...")

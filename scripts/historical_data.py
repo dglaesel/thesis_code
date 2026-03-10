@@ -121,14 +121,24 @@ def construct_spread(
 # ---------------------------------------------------------------------------
 
 def estimate_hurst_whittle(spread: np.ndarray, m: int | None = None) -> float:
-    """Exact local Whittle estimator for the Hurst exponent."""
-    n = len(spread)
+    """Exact local Whittle estimator for the Hurst exponent.
+
+    Operates on spread increments (fGn), where the spectral density is
+    f(lambda) ~ lambda^{1-2H}.  Previous versions incorrectly applied
+    the estimator to spread *levels*, causing H to pin at 0.99 for OU-
+    like processes whose level spectrum looks like lambda^{-2}.
+    """
+    # Work on increments (fractional Gaussian noise)
+    dZ = np.diff(spread)
+    n = len(dZ)
+    if n < 20:
+        return np.nan
     if m is None:
         m = int(n ** 0.65)  # bandwidth
+    m = min(m, n // 2)
 
-    # Compute periodogram
-    x = spread - spread.mean()
-    freq = np.fft.rfftfreq(n, d=1.0)[1:]  # exclude zero frequency
+    # Compute periodogram of increments
+    x = dZ - dZ.mean()
     periodogram = np.abs(np.fft.rfft(x)[1:]) ** 2 / n
 
     # Use only first m frequencies
