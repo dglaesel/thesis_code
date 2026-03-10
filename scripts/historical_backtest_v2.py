@@ -93,6 +93,7 @@ class AssetConfig:
     cal_is_list: bool         # True if calibrations.json is a plain list (crypto)
     rv_col: str | None        # column in daily_rv file; None = no RV file
     rv_file: str | None       # relative to data_dir; None = no RV file
+    rv_date_col: str          # date column in daily_rv file
     spread_precomputed: bool  # True if bar file has a "spread" column
 
     # -- Factory classmethods for each asset class --
@@ -116,6 +117,7 @@ class AssetConfig:
             cal_is_list=False,
             rv_col="rv_HO",
             rv_file=f"{pair_name}/daily_rv.csv",
+            rv_date_col="trading_date",
             spread_precomputed=False,
         )
 
@@ -138,6 +140,7 @@ class AssetConfig:
             cal_is_list=False,
             rv_col="rv_a",
             rv_file=f"{pair_name}/daily_rv.csv",
+            rv_date_col="date",
             spread_precomputed=False,
         )
 
@@ -161,6 +164,7 @@ class AssetConfig:
             cal_is_list=True,
             rv_col=None,
             rv_file=None,
+            rv_date_col="date",
             spread_precomputed=True,
         )
 
@@ -215,6 +219,7 @@ def _compute_rv_scale(
     theta_cir: float,
     lookback: int = 20,
     threshold: float = 1.5,
+    rv_date_col: str = "trading_date",
 ) -> float:
     """Compute realised-vol scaling factor.
 
@@ -229,7 +234,7 @@ def _compute_rv_scale(
     start_idx = max(0, cal_idx - lookback)
     recent_dates = set(all_dates[start_idx:cal_idx])
 
-    rv_mask = rv_df["trading_date"].dt.date.isin(recent_dates)
+    rv_mask = rv_df[rv_date_col].dt.date.isin(recent_dates)
     rv_recent = rv_df.loc[rv_mask, rv_col].dropna().values
 
     if len(rv_recent) < 5:
@@ -512,7 +517,7 @@ class BacktestRunner:
             print(f"  WARNING: {rv_path} not found, disabling RV scaling")
             self.rv_scaling = False
             return None
-        rv_df = pd.read_csv(rv_path, parse_dates=["trading_date"])
+        rv_df = pd.read_csv(rv_path, parse_dates=[self.cfg.rv_date_col])
         print(f"  Loaded {len(rv_df)} daily RV records")
         return rv_df
 
@@ -807,6 +812,7 @@ class BacktestRunner:
                         theta_or_beta,
                         lookback=self.rv_lookback,
                         threshold=self.rv_threshold,
+                        rv_date_col=cfg.rv_date_col,
                     )
 
                 # --- Forward data extraction ---
