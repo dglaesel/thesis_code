@@ -14,7 +14,7 @@
 #   Step 2: Hourly aggregation on adjusted data
 #   Step 3: Verification plots
 #   Step 4: Recalibrate on adjusted data
-#   Step 5: Enhanced backtest (v2: 400 dates, 5+10 day, new metrics)
+#   Step 5: Enhanced backtest (v2: 400 dates, 1+5+10 day, new metrics)
 #   Step 6: Rebuild grid from adjusted calibrations
 #   Step 7: Seasonal + full cointegration battery
 #   → Auto-tar all results
@@ -117,10 +117,11 @@ echo "========== Step 5/7: Enhanced Backtest v2 =========="
 T5_START=$(date +%s)
 
 python scripts/historical_backtest_v2.py \
+    --asset-class petroleum \
     --data-dir "${ADJ_DATA}" \
     --results-dir "${ADJ_RESULTS}" \
     --n-eval 400 --n-paths 1000 --seed 42 \
-    --horizons "5,10"
+    --horizons "1,5,10"
 
 T5_END=$(date +%s)
 echo "[step5] done in $((T5_END - T5_START))s"

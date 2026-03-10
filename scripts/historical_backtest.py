@@ -405,6 +405,51 @@ def run_backtest(
 
 
 # ---------------------------------------------------------------------------
+# Additional constants for equity / crypto asset classes
+# ---------------------------------------------------------------------------
+ET = "America/New_York"
+NYSE_DAY_HOURS = list(range(10, 16))  # 10:00-15:59 ET in hour bins
+
+
+# ---------------------------------------------------------------------------
+# 3/2 vol simulation (reciprocal CIR)
+# ---------------------------------------------------------------------------
+def simulate_32_exact_np(
+    M: int, K: int, T: float,
+    alpha_32: float, beta_32: float, xi_32: float, V0: float,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """3/2 vol via reciprocal CIR. Y=1/V is CIR, V=1/Y. Returns (M, K+1)."""
+    dt = T / K
+    alpha_Y = alpha_32
+    theta_Y = (beta_32 + xi_32 ** 2) / alpha_32
+    xi_Y = xi_32
+
+    Y = np.zeros((M, K + 1))
+    Y[:, 0] = 1.0 / max(V0, 1e-12)
+
+    exp_adt = math.exp(-alpha_Y * dt)
+    if xi_Y > 0:
+        c_bar = xi_Y ** 2 * (1 - exp_adt) / (4 * alpha_Y)
+        d_free = 4 * alpha_Y * theta_Y / (xi_Y ** 2)
+    else:
+        c_bar = 0.0
+        d_free = 0.0
+
+    for k in range(K):
+        y_k = Y[:, k]
+        if xi_Y > 0:
+            lam = np.maximum(y_k * exp_adt / c_bar, 1e-12)
+            Y[:, k + 1] = c_bar * rng.noncentral_chisquare(d_free, lam)
+        else:
+            Y[:, k + 1] = theta_Y + (y_k - theta_Y) * exp_adt
+
+    Y = np.maximum(Y, 1e-12)
+    V = 1.0 / Y
+    return V
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 def main():

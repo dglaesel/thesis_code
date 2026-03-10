@@ -17,7 +17,8 @@
 #   Step 2: Granularity sweep (data-driven K selection, 7 H estimators)
 #   Step 3: Calibrate at all (pair, freq) combinations
 #   Step 4: Grid construction for all combinations
-#   Step 5: Summary report (key decision metrics extracted from JSONs)
+#   Step 5: Backtest v2 (model validation, 1+5+10 day horizons, all pair/freq combos)
+#   → Decision summary + Auto-tar + scp command
 #
 # Submit:
 #   sbatch scripts/slurm/equities_pre_training.sbatch
@@ -26,6 +27,7 @@
 #   - granularity_sweep.json — K/frequency/H comparison
 #   - {pair}/{freq}/calibrations.json  (6 combos, 7 H estimators each)
 #   - {pair}/{freq}/param_grid.json    (6 combos)
+#   - {pair}/{freq}/backtest_v2.json   (6 combos, 1+5+10 day horizons)
 #   - preprocessing_report.json per pair
 ###############################################################################
 
@@ -38,6 +40,9 @@ module load "$(cat .compiler_module)"
 module load "$(cat .python_module)"
 source venv/bin/activate
 
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
 export PYTHONUNBUFFERED=1
 
 mkdir -p results/slurm results/equities
@@ -57,7 +62,7 @@ echo "======================================================================"
 
 # ---- Step 1: Prepare data at multiple frequencies ----
 echo ""
-echo "====== STEP 1/4: Data Preparation ======"
+echo "====== STEP 1/5: Data Preparation ======"
 T1_START=$(date +%s)
 
 python scripts/equities_prepare_data.py \
@@ -71,7 +76,7 @@ echo "[step1] done in $((T1_END - T1_START))s"
 
 # ---- Step 2: Granularity sweep (7 H estimators) ----
 echo ""
-echo "====== STEP 2/4: Granularity Sweep (7 H estimators) ======"
+echo "====== STEP 2/5: Granularity Sweep (7 H estimators) ======"
 T2_START=$(date +%s)
 
 python scripts/equities_granularity_sweep.py \
@@ -85,7 +90,7 @@ echo "[step2] done in $((T2_END - T2_START))s"
 
 # ---- Step 3: Calibrate at all (pair, freq) combinations ----
 echo ""
-echo "====== STEP 3/4: Rolling Calibration (7 H estimators per day) ======"
+echo "====== STEP 3/5: Rolling Calibration (7 H estimators per day) ======"
 T3_START=$(date +%s)
 
 for PAIR in ${PAIRS}; do
@@ -106,7 +111,7 @@ echo "[step3] done in $((T3_END - T3_START))s"
 
 # ---- Step 4: Grid construction ----
 echo ""
-echo "====== STEP 4/4: Grid Construction ======"
+echo "====== STEP 4/5: Grid Construction ======"
 T4_START=$(date +%s)
 
 for PAIR in ${PAIRS}; do
@@ -125,6 +130,26 @@ done
 
 T4_END=$(date +%s)
 echo "[step4] done in $((T4_END - T4_START))s"
+
+# ---- Step 5: Backtest v2 (model validation) ----
+echo ""
+echo "====== STEP 5/5: Backtest v2 (1+5+10 day horizons) ======"
+T5_START=$(date +%s)
+
+for PAIR in ${PAIRS}; do
+    for FREQ in ${FREQS}; do
+        echo ""
+        echo "  --- Backtest: ${PAIR} @ ${FREQ} ---"
+        python scripts/historical_backtest_v2.py \
+            --asset-class equities --pair-name "${PAIR}" --freq "${FREQ}" \
+            --data-dir data/equities/processed --results-dir results/equities \
+            --horizons "1,5,10" --n-eval 200 --n-paths 1000 --seed 42 \
+            || echo "  Backtest skipped for ${PAIR}/${FREQ} (missing calibrations?)"
+    done
+done
+
+T5_END=$(date +%s)
+echo "[step5] done in $((T5_END - T5_START))s"
 
 # ---- Summary report (extract key decision metrics from JSONs) ----
 echo ""
@@ -232,6 +257,36 @@ for pair in pairs:
         feller_fix = grid.get('n_feller_fix', 0)
         print(f'  {pair}/{freq}: {n} grid points, d_eff={d}, var={ev:.4f}, feller_fixes={feller_fix}')
 
+# --- Backtest v2 summary ---
+print()
+print('='*70)
+print('BACKTEST V2 SUMMARY')
+print('='*70)
+for pair in pairs:
+    for freq in freqs:
+        path = f'results/equities/{pair}/{freq}/backtest_v2.json'
+        if not os.path.exists(path):
+            print(f'  {pair}/{freq}: NO BACKTEST')
+            continue
+        with open(path) as f:
+            bt = json.load(f)
+        for horizon_key, hdata in bt.items():
+            if isinstance(hdata, dict) and 'summary' in hdata:
+                s = hdata['summary']
+                mc = s.get('mean_coverage')
+                nc = s.get('normal_coverage')
+                vr = s.get('mean_variance_ratio')
+                crps = s.get('mean_crps')
+                pit_p = s.get('pooled_pit_ks_pvalue')
+                n_all = s.get('n_eval_windows', 0)
+                n_blowup = s.get('n_blowup_rho', 0)
+                if mc is not None:
+                    print(f'  {pair}/{freq} {horizon_key}: cov={mc:.3f}  vr={vr:.3f}  crps={crps:.4f}  blowups={n_blowup}/{n_all}')
+                    if nc is not None:
+                        print(f'    normal({n_all-n_blowup}): cov={nc:.3f}')
+                    if pit_p is not None:
+                        print(f'    pooled PIT KS p={pit_p:.4f}')
+
 print()
 print('='*70)
 print('DECISION CHECKLIST')
@@ -241,6 +296,7 @@ print('  2. Do H estimators agree? (look at std across estimators)')
 print('  3. Is calibration stable IS→OOS? (compare IS vs OOS H distributions)')
 print('  4. Grid viable? (need >= 20 IS samples, d_eff >= 2)')
 print('  5. Feller satisfied? (few feller_fixes = good)')
+print('  6. Backtest: 1-day coverage ~90%? PIT KS p > 0.05? VR ~1.0?')
 "
 
 # ---- Auto-tar results ----
@@ -258,7 +314,7 @@ tar czf "${OUT}" \
 ls -lh "${OUT}"
 
 # ---- Final timing summary ----
-T_TOTAL=$((T4_END - T1_START))
+T_TOTAL=$((T5_END - T1_START))
 echo ""
 echo "======================================================================"
 echo "EQUITY PRE-TRAINING PIPELINE COMPLETE"
@@ -267,6 +323,7 @@ echo "  Step 1 (data prep):       $((T1_END - T1_START))s"
 echo "  Step 2 (granularity):     $((T2_END - T2_START))s"
 echo "  Step 3 (calibration):     $((T3_END - T3_START))s"
 echo "  Step 4 (grid):            $((T4_END - T4_START))s"
+echo "  Step 5 (backtest v2):     $((T5_END - T5_START))s"
 echo "  Total:                    ${T_TOTAL}s"
 echo "  Finished:                 $(date)"
 echo ""
@@ -277,4 +334,5 @@ echo "Key files to review:"
 echo "  1. granularity_sweep.json — K/frequency/H decision"
 echo "  2. {pair}/{freq}/calibrations.json — parameter distributions (7 H estimators)"
 echo "  3. {pair}/{freq}/param_grid.json — grid for training"
+echo "  4. {pair}/{freq}/backtest_v2.json — model validation (1+5+10 day horizons)"
 echo "======================================================================"

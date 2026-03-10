@@ -80,17 +80,32 @@ echo "[step3] done in $((T3_END - T3_START))s"
 echo ""
 echo "========== Step 4/5: Cointegration =========="
 T4_START=$(date +%s)
-python scripts/crypto/crypto_cointegration.py --config "${CONFIG}"
+python scripts/crypto/crypto_cointegration.py --config "${CONFIG}" \
+    --frequencies "5min,15min,30min,1h,daily"
 T4_END=$(date +%s)
 echo "[step4] done in $((T4_END - T4_START))s"
 
-# --- Step 5: Backtest ---
+# --- Step 5: Backtest (3/2 model — original) ---
 echo ""
-echo "========== Step 5/5: Backtest =========="
+echo "========== Step 5/7: Backtest (3/2 model) =========="
 T5_START=$(date +%s)
-python scripts/crypto/crypto_backtest.py --config "${CONFIG}"
+python scripts/historical_backtest_v2.py \
+    --asset-class crypto --pair-name "SOL_ETH" --vol-model three_halves \
+    --data-dir "data/crypto/processed" --results-dir "results/crypto" \
+    --horizons "1,3" --n-eval 200 --n-paths 1000 --seed 42
 T5_END=$(date +%s)
 echo "[step5] done in $((T5_END - T5_START))s"
+
+# --- Step 6: Backtest (CIR model — experiment) ---
+echo ""
+echo "========== Step 6/7: Backtest (CIR model) =========="
+T6_START=$(date +%s)
+python scripts/historical_backtest_v2.py \
+    --asset-class crypto --pair-name "SOL_ETH" --vol-model cir \
+    --data-dir "data/crypto/processed" --results-dir "results/crypto" \
+    --horizons "1,3" --n-eval 200 --n-paths 1000 --seed 42
+T6_END=$(date +%s)
+echo "[step6] done in $((T6_END - T6_START))s"
 
 # --- Decision Summary ---
 echo ""
@@ -226,15 +241,16 @@ echo ""
 echo "Download with:"
 echo "  scp ma_dglaesel@uc3.scc.kit.edu:$(pwd)/${OUT} C:\\Users\\danie\\Documents\\Dateien_Lenovo\\thesis_claude\\historicalstudy_petro\\"
 
-T_TOTAL=$((T5_END - T1_START))
+T_TOTAL=$((T6_END - T1_START))
 echo ""
 echo "============================================"
 echo " Crypto Pipeline Complete"
 echo "============================================"
-echo "  Step 1 (prepare):       $((T1_END - T1_START))s"
-echo "  Step 2 (granularity):   $((T2_END - T2_START))s"
-echo "  Step 3 (calibrate):     $((T3_END - T3_START))s"
-echo "  Step 4 (cointegration): $((T4_END - T4_START))s"
-echo "  Step 5 (backtest):      $((T5_END - T5_START))s"
-echo "  Total:                  ${T_TOTAL}s"
+echo "  Step 1 (prepare):            $((T1_END - T1_START))s"
+echo "  Step 2 (granularity):        $((T2_END - T2_START))s"
+echo "  Step 3 (calibrate):          $((T3_END - T3_START))s"
+echo "  Step 4 (cointegration):      $((T4_END - T4_START))s"
+echo "  Step 5 (backtest 3/2):       $((T5_END - T5_START))s"
+echo "  Step 6 (backtest CIR):       $((T6_END - T6_START))s"
+echo "  Total:                       ${T_TOTAL}s"
 echo "  Finished:               $(date)"
