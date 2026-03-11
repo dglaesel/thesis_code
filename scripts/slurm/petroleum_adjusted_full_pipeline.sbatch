@@ -5,7 +5,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
-#SBATCH --time=04:00:00
+#SBATCH --time=06:00:00
 #SBATCH --output=results/slurm/petro_adj_full_%j.out
 #SBATCH --error=results/slurm/petro_adj_full_%j.err
 
