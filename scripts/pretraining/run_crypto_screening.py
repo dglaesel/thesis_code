@@ -62,25 +62,29 @@ def _load_cached_pairs(
     return results
 
 
+def _serialize_value(val):
+    """Recursively convert numpy types to native Python types."""
+    if isinstance(val, (np.integer,)):
+        return int(val)
+    if isinstance(val, (np.floating,)):
+        return float(val)
+    if isinstance(val, (np.bool_,)):
+        return bool(val)
+    if isinstance(val, np.ndarray):
+        return val.tolist()
+    if isinstance(val, dict):
+        return {str(k): _serialize_value(v) for k, v in val.items()}
+    if isinstance(val, (list, tuple)):
+        converted = [_serialize_value(v) for v in val]
+        return converted if isinstance(val, list) else converted
+    return val
+
+
 def _serialize_result(result) -> Dict:
     """Serialize PairScreeningResult to JSON-compatible dict."""
     d = {}
     for key, val in vars(result).items():
-        if isinstance(val, (np.integer, np.int64)):
-            d[key] = int(val)
-        elif isinstance(val, (np.floating, np.float64)):
-            d[key] = float(val)
-        elif isinstance(val, np.ndarray):
-            d[key] = val.tolist()
-        elif isinstance(val, dict):
-            d[key] = {
-                str(k): float(v) if isinstance(v, (np.floating, np.float64)) else v
-                for k, v in val.items()
-            }
-        elif isinstance(val, tuple):
-            d[key] = list(val)
-        else:
-            d[key] = val
+        d[key] = _serialize_value(val)
     return d
 
 
@@ -215,7 +219,7 @@ def main() -> None:
                         "rolling_adf_frac": r.rolling_adf_frac,
                         "half_life_days": r.half_life_days,
                         "H_ensemble": r.H_ensemble,
-                        "kss_reject": r.kss_reject,
+                        "kss_reject": bool(r.kss_reject),
                         "n_days": r.n_days,
                         "rejection_reasons": r.rejection_reasons,
                     }

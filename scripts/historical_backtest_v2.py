@@ -424,6 +424,8 @@ class BacktestRunner:
         rv_scaling: bool = True,
         rv_lookback: int = 20,
         rv_threshold: float = 1.5,
+        calibrations_override: str | None = None,
+        output_suffix: str = "",
     ):
         self.cfg = config
         self.data_dir = data_dir
@@ -437,6 +439,8 @@ class BacktestRunner:
         self.rv_scaling = rv_scaling
         self.rv_lookback = rv_lookback
         self.rv_threshold = rv_threshold
+        self.calibrations_override = calibrations_override
+        self.output_suffix = output_suffix
 
         # Default horizons per asset class
         if horizons is None:
@@ -481,9 +485,12 @@ class BacktestRunner:
 
     def _load_calibrations(self) -> tuple[list[str], dict]:
         """Load calibrations. Returns (sorted_date_keys, {key: cal_record})."""
-        cal_path = os.path.join(
-            self.results_dir, self.cfg.cal_subdir, "calibrations.json"
-        )
+        if self.calibrations_override:
+            cal_path = self.calibrations_override
+        else:
+            cal_path = os.path.join(
+                self.results_dir, self.cfg.cal_subdir, "calibrations.json"
+            )
         with open(cal_path) as f:
             raw = json.load(f)
 
@@ -545,7 +552,13 @@ class BacktestRunner:
             return alpha_32, beta_32, xi_32, V0, "three_halves"
         else:
             # CIR model (petroleum, equities, or crypto with CIR mapping)
-            if "alpha_cir" in cal:
+            # Prefer bias-corrected params if present
+            if "alpha_cir_corrected" in cal:
+                alpha = cal["alpha_cir_corrected"]
+                theta = cal["theta_cir_corrected"]
+                xi = cal["xi_cir_corrected"]
+                V0 = cal.get("V0_cir") or theta
+            elif "alpha_cir" in cal:
                 alpha = cal["alpha_cir"]
                 theta = cal["theta_cir"]
                 xi = cal["xi_cir"]
@@ -1076,12 +1089,12 @@ class BacktestRunner:
                 print("  No valid evaluation windows")
 
         # --- Save ---
-        # Output path: {results_dir}/{cal_subdir}/backtest_v2.json
-        # For crypto with non-default vol_model: backtest_v2_{vol_model}.json
+        # Output path: {results_dir}/{cal_subdir}/backtest_v2{suffix}.json
+        # For crypto with non-default vol_model: backtest_v2_{vol_model}{suffix}.json
         if cfg.asset_class == "crypto" and cfg.vol_model != "three_halves":
-            filename = f"backtest_v2_{cfg.vol_model}.json"
+            filename = f"backtest_v2_{cfg.vol_model}{self.output_suffix}.json"
         else:
-            filename = "backtest_v2.json"
+            filename = f"backtest_v2{self.output_suffix}.json"
         out_path = os.path.join(
             self.results_dir, cfg.cal_subdir, filename,
         )
@@ -1203,6 +1216,14 @@ def main():
         "--rv-threshold", type=float, default=1.5,
         help="RV/theta_CIR ratio threshold for scaling",
     )
+    parser.add_argument(
+        "--calibrations-override", default=None,
+        help="Path to alternative calibrations JSON (e.g. corrected_calibrations.json)",
+    )
+    parser.add_argument(
+        "--output-suffix", default="",
+        help="Suffix for output filename (e.g. '_corrected' → backtest_v2_corrected.json)",
+    )
     args = parser.parse_args()
 
     # --- Build AssetConfig ---
@@ -1250,6 +1271,11 @@ def main():
     print("=" * 60)
     t0 = time.perf_counter()
 
+    if args.calibrations_override:
+        print(f"  Calibrations override: {args.calibrations_override}")
+    if args.output_suffix:
+        print(f"  Output suffix: {args.output_suffix}")
+
     runner = BacktestRunner(
         config=config,
         data_dir=args.data_dir,
@@ -1265,6 +1291,8 @@ def main():
         rv_scaling=not args.no_rv_scaling,
         rv_lookback=args.rv_lookback,
         rv_threshold=args.rv_threshold,
+        calibrations_override=args.calibrations_override,
+        output_suffix=args.output_suffix,
     )
     runner.run()
 

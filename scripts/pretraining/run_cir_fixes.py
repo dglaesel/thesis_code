@@ -18,9 +18,10 @@ Usage:
 import argparse
 import json
 import logging
+import multiprocessing as mp
 import os
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import numpy as np
 
@@ -32,11 +33,61 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
 
 
+def _correct_single_cal(
+    args: Tuple[int, Dict[str, Any], int, int, float],
+) -> Tuple[int, Dict[str, Any], bool, float, float, float]:
+    """Worker function: correct a single calibration point.
+
+    Args:
+        args: (index, cal_dict, n_bootstrap, seed, dt)
+
+    Returns:
+        (index, corrected_cal, success, bias_alpha, bias_theta, bias_xi)
+    """
+    i, cal, n_bootstrap, seed, dt = args
+
+    alpha = cal.get("alpha_cir")
+    theta = cal.get("theta_cir")
+    xi = cal.get("xi_cir")
+
+    # Fallback: reverse-map from 3/2 params (crypto_calibrate.py output)
+    if alpha is None and cal.get("alpha_32") is not None:
+        alpha = cal["alpha_32"]
+        theta = cal.get("theta_equiv")
+        if theta is not None and theta > 1e-12:
+            xi = cal.get("xi_32", 0) * np.sqrt(theta)
+        else:
+            xi = cal.get("xi_32")
+
+    if alpha is None or theta is None or xi is None:
+        return (i, cal, False, 0.0, 0.0, 0.0)
+
+    try:
+        corrector = CIRBiasCorrector(n_bootstrap=n_bootstrap, seed=seed)
+        mle = CIRParams(alpha=alpha, theta=theta, xi=xi)
+        V0 = cal.get("V0_cir", theta)
+        n_obs = 60
+        V_sim = corrector.simulate_exact(mle, V0, n_obs, dt, seed + i)
+        result = corrector.correct(V_sim, dt, mle)
+
+        cal_corrected = dict(cal)
+        cal_corrected["alpha_cir_corrected"] = result.corrected.alpha
+        cal_corrected["theta_cir_corrected"] = result.corrected.theta
+        cal_corrected["xi_cir_corrected"] = result.corrected.xi
+        cal_corrected["feller_ratio_original"] = result.feller_ratio_original
+        cal_corrected["feller_ratio_corrected"] = result.feller_ratio_corrected
+
+        return (i, cal_corrected, True, result.bias.alpha, result.bias.theta, result.bias.xi)
+    except Exception:
+        return (i, cal, False, 0.0, 0.0, 0.0)
+
+
 def _apply_bias_correction(
     calibrations: List[Dict[str, Any]],
     n_bootstrap: int,
     seed: int,
     dt: float,
+    n_workers: int = 1,
 ) -> Dict[str, Any]:
     """Apply bootstrap bias correction to all calibrations with CIR params.
 
@@ -45,11 +96,26 @@ def _apply_bias_correction(
         n_bootstrap: Number of bootstrap reps.
         seed: Random seed.
         dt: Sampling interval (1/252 for daily, 1/(252*7) for hourly).
+        n_workers: Number of parallel workers (default 1 = serial).
 
     Returns:
         Dict with corrected calibrations and aggregate bias summary.
     """
-    corrector = CIRBiasCorrector(n_bootstrap=n_bootstrap, seed=seed)
+    work_items = [
+        (i, cal, n_bootstrap, seed, dt) for i, cal in enumerate(calibrations)
+    ]
+
+    n_total = len(calibrations)
+    logger.info("  Correcting %d calibrations with %d worker(s)...", n_total, n_workers)
+
+    if n_workers > 1:
+        with mp.Pool(processes=n_workers) as pool:
+            results = pool.map(_correct_single_cal, work_items)
+    else:
+        results = [_correct_single_cal(item) for item in work_items]
+
+    # Sort by original index to preserve order
+    results.sort(key=lambda x: x[0])
 
     corrected_cals: List[Dict[str, Any]] = []
     bias_alphas: List[float] = []
@@ -58,64 +124,21 @@ def _apply_bias_correction(
     n_processed = 0
     n_skipped = 0
 
-    for i, cal in enumerate(calibrations):
-        # Support both CIR and 3/2 parameterizations
-        alpha = cal.get("alpha_cir")
-        theta = cal.get("theta_cir")
-        xi = cal.get("xi_cir")
-
-        # Fallback: reverse-map from 3/2 params (crypto_calibrate.py output)
-        if alpha is None and cal.get("alpha_32") is not None:
-            alpha = cal["alpha_32"]
-            theta = cal.get("theta_equiv")
-            if theta is not None and theta > 1e-12:
-                xi = cal.get("xi_32", 0) * np.sqrt(theta)
-            else:
-                xi = cal.get("xi_32")
-
-        if alpha is None or theta is None or xi is None:
-            corrected_cals.append(cal)
-            n_skipped += 1
-            continue
-
-        try:
-            mle = CIRParams(alpha=alpha, theta=theta, xi=xi)
-            # We don't have the raw V series, so we simulate from MLE params
-            # and correct based on simulated bootstraps.
-            # This is a simplified approach — ideally we'd use the actual V series.
-            V0 = cal.get("V0_cir", theta)
-            n_obs = 60  # typical lookback window
-            V_sim = corrector.simulate_exact(mle, V0, n_obs, dt, seed + i)
-
-            result = corrector.correct(V_sim, dt, mle)
-
-            cal_corrected = dict(cal)
-            cal_corrected["alpha_cir_corrected"] = result.corrected.alpha
-            cal_corrected["theta_cir_corrected"] = result.corrected.theta
-            cal_corrected["xi_cir_corrected"] = result.corrected.xi
-            cal_corrected["feller_ratio_original"] = result.feller_ratio_original
-            cal_corrected["feller_ratio_corrected"] = result.feller_ratio_corrected
-
-            corrected_cals.append(cal_corrected)
-
-            bias_alphas.append(result.bias.alpha)
-            bias_thetas.append(result.bias.theta)
-            bias_xis.append(result.bias.xi)
+    for idx, cal_out, success, ba, bt, bx in results:
+        corrected_cals.append(cal_out)
+        if success:
             n_processed += 1
-
-        except Exception as e:
-            logger.warning("Bias correction failed for cal %d: %s", i, e)
-            corrected_cals.append(cal)
+            bias_alphas.append(ba)
+            bias_thetas.append(bt)
+            bias_xis.append(bx)
+        else:
             n_skipped += 1
-
-        if (i + 1) % 100 == 0:
-            logger.info("  Processed %d / %d calibrations", i + 1, len(calibrations))
 
     # Aggregate bias summary
     summary = {
         "n_processed": n_processed,
         "n_skipped": n_skipped,
-        "n_total": len(calibrations),
+        "n_total": n_total,
     }
     if bias_alphas:
         summary["mean_bias_alpha"] = float(np.mean(bias_alphas))
@@ -225,7 +248,16 @@ def main() -> None:
         nargs="+",
         default=["horizon_1d", "horizon_5d", "horizon_10d"],
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=0,
+        help="Number of parallel workers (0 = all CPUs, 1 = serial)",
+    )
     args = parser.parse_args()
+
+    if args.workers <= 0:
+        args.workers = mp.cpu_count()
 
     os.makedirs(args.output, exist_ok=True)
 
@@ -252,7 +284,9 @@ def main() -> None:
     else:
         cals = [cal_data]
 
-    correction_result = _apply_bias_correction(cals, args.n_bootstrap, args.seed, dt)
+    correction_result = _apply_bias_correction(
+        cals, args.n_bootstrap, args.seed, dt, n_workers=args.workers
+    )
 
     # Save corrected calibrations
     corr_path = os.path.join(args.output, "corrected_calibrations.json")

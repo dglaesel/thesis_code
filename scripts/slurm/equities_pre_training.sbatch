@@ -51,6 +51,26 @@ PAIRS="V_MA XLF_VFH"
 FREQS="5min 15min 30min"
 IS_CUTOFF="2021-01-01"
 
+# --- Trap: tar partial results on EXIT/TIMEOUT/SIGTERM ---
+tar_partial_results() {
+    echo ""
+    echo "========== Packaging partial results (trap) =========="
+    OUT="results/equities/equities_pre_training.tar.gz"
+    tar czf "${OUT}" \
+        results/equities/granularity_sweep.json \
+        results/equities/V_MA/ \
+        results/equities/XLF_VFH/ \
+        data/equities/processed/V_MA/preprocessing_report.json \
+        data/equities/processed/XLF_VFH/preprocessing_report.json \
+        2>/dev/null || tar czf "${OUT}" results/equities/ 2>/dev/null || true
+    if [ -f "${OUT}" ] && [ -s "${OUT}" ]; then
+        ls -lh "${OUT}"
+        echo "Download with:"
+        echo "  scp ma_dglaesel@uc3.scc.kit.edu:$(pwd)/${OUT} C:\\Users\\danie\\Documents\\Dateien_Lenovo\\thesis_claude\\historicalstudy_petro\\"
+    fi
+}
+trap tar_partial_results EXIT
+
 echo "======================================================================"
 echo "EQUITY PRE-TRAINING PIPELINE"
 echo "  Pairs:      ${PAIRS}"
@@ -192,6 +212,7 @@ for PAIR in ${PAIRS}; do
                 --output "results/equities/${PAIR}/${FREQ}/cir_fixes" \
                 --asset-class equities \
                 --horizons "horizon_1d" "horizon_5d" "horizon_10d" \
+                --workers "${SLURM_CPUS_PER_TASK:-4}" \
                 || echo "  CIR fixes failed for ${PAIR}/${FREQ}"
         else
             echo "  Missing calibrations or backtest for ${PAIR}/${FREQ}, skipping CIR"

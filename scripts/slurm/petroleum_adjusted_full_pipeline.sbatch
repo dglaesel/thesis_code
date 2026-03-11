@@ -43,6 +43,25 @@ export PYTHONUNBUFFERED=1
 ADJ_DATA="data/historical_adjusted"
 ADJ_RESULTS="results/historical_adjusted"
 
+# --- Trap: tar partial results on EXIT/TIMEOUT/SIGTERM ---
+tar_partial_results() {
+    echo ""
+    echo "========== Packaging partial results (trap) =========="
+    OUT="results/historical_adjusted/petroleum_adjusted_full_pipeline.tar.gz"
+    tar czf "${OUT}" \
+        "${ADJ_DATA}/petroleum/" \
+        "${ADJ_DATA}/verification/" \
+        "${ADJ_DATA}/preprocessing_report.json" \
+        "${ADJ_RESULTS}/petroleum/" \
+        2>/dev/null || tar czf "${OUT}" "${ADJ_DATA}" "${ADJ_RESULTS}" 2>/dev/null || true
+    if [ -f "${OUT}" ] && [ -s "${OUT}" ]; then
+        ls -lh "${OUT}"
+        echo "Download with:"
+        echo "  scp ma_dglaesel@uc3.scc.kit.edu:$(pwd)/${OUT} C:\\Users\\danie\\Documents\\Dateien_Lenovo\\thesis_claude\\historicalstudy_petro\\"
+    fi
+}
+trap tar_partial_results EXIT
+
 echo "============================================"
 echo " Adjusted Petroleum Full Pipeline"
 echo " node=$(hostname)"
@@ -188,6 +207,7 @@ python -m scripts.pretraining.run_cir_fixes \
     --output "${ADJ_RESULTS}/petroleum/cir_fixes" \
     --asset-class petroleum \
     --horizons "horizon_1d" "horizon_5d" "horizon_10d" \
+    --workers "${SLURM_CPUS_PER_TASK:-4}" \
     || echo "[step9] WARNING: CIR bias correction failed"
 
 T9_END=$(date +%s)

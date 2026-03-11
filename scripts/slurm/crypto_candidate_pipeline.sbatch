@@ -50,6 +50,26 @@ OOS_STARTS=("2023-01-01" "2023-01-01" "2024-07-01" "2023-01-01")
 
 SCREENING_OUTPUT="results/crypto/screening"
 
+# --- Trap: tar partial results on EXIT/TIMEOUT/SIGTERM ---
+tar_partial_results() {
+    echo ""
+    echo "========== Packaging partial results (trap) =========="
+    OUT="results/crypto/crypto_candidate_results.tar.gz"
+    tar czf "${OUT}" \
+        results/crypto/BTC_ETH/ \
+        results/crypto/ETH_BNB/ \
+        results/crypto/ARB_OP/ \
+        results/crypto/AAVE_UNI/ \
+        results/crypto/screening/ \
+        2>/dev/null || tar czf "${OUT}" results/crypto/ 2>/dev/null || true
+    if [ -f "${OUT}" ] && [ -s "${OUT}" ]; then
+        ls -lh "${OUT}"
+        echo "Download with:"
+        echo "  scp ma_dglaesel@uc3.scc.kit.edu:$(pwd)/${OUT} C:\\Users\\danie\\Documents\\Dateien_Lenovo\\thesis_claude\\historicalstudy_petro\\"
+    fi
+}
+trap tar_partial_results EXIT
+
 echo "============================================"
 echo " Crypto Candidate Pipeline (4 pairs)"
 echo " node=$(hostname)"
@@ -245,7 +265,8 @@ for i in "${!PAIR_NAMES[@]}"; do
         --backtest "${BT_FILE}" \
         --output "${CIR_OUTPUT}" \
         --asset-class crypto \
-        --horizons "horizon_1d" "horizon_3d"; then
+        --horizons "horizon_1d" "horizon_3d" \
+        --workers "${SLURM_CPUS_PER_TASK:-4}"; then
         T_END=$(date +%s)
         echo "[${PAIR}] CIR fixes done in $((T_END - T_START))s"
     else

@@ -551,11 +551,12 @@ class PairScreener:
         """Assign verdict based on hard and soft criteria."""
         reasons: List[str] = []
 
-        # Hard rejections
-        if result.half_life_days > 120:
-            reasons.append(f"half_life={result.half_life_days:.1f}d > 120d")
-        if result.rolling_adf_frac < 0.15:
-            reasons.append(f"rolling_adf_frac={result.rolling_adf_frac:.2%} < 15%")
+        # Hard rejections (relaxed for crypto — short-horizon mean-reversion
+        # may not show up in 252-day rolling ADF at 5% significance)
+        if result.half_life_days > 180:
+            reasons.append(f"half_life={result.half_life_days:.1f}d > 180d")
+        if result.rolling_adf_frac < 0.08:
+            reasons.append(f"rolling_adf_frac={result.rolling_adf_frac:.2%} < 8%")
         if result.n_days < 365:
             reasons.append(f"n_days={result.n_days} < 365")
         if (
