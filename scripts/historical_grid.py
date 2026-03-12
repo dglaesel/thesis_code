@@ -43,7 +43,8 @@ PARAM_NAMES = [
 PCA_PARAM_NAMES = ["kappa0", "alpha_cir", "theta_cir", "xi_cir", "H"]
 FIXED_PARAMS = {"delta_kappa": 0.0, "gamma": 50.0}
 
-# Bounds: (min, max) per parameter — all annualised units
+# Fallback bounds: (min, max) per parameter — all annualised units
+# Used only when no IS calibration data is available for data-driven bounds.
 PARAM_BOUNDS = {
     "kappa0":      (0.5, 30.0),
     "delta_kappa": (0.0, 50.0),
@@ -55,14 +56,47 @@ PARAM_BOUNDS = {
 }
 
 
+def compute_data_driven_bounds(
+    X: np.ndarray,
+    margin_frac: float = 0.20,
+) -> dict[str, tuple[float, float]]:
+    """Compute per-parameter bounds from IS calibration data.
+
+    Uses [P1 - margin*(P99-P1), P99 + margin*(P99-P1)] then clips to
+    physical constraints (positivity, Hurst in (0,1), etc.).
+    """
+    physical_floor = {
+        "kappa0": 0.5, "alpha_cir": 0.1, "theta_cir": 1e-4,
+        "xi_cir": 0.01, "H": 0.05,
+    }
+    physical_ceil = {
+        "kappa0": 200.0, "alpha_cir": 100.0, "theta_cir": 5.0,
+        "xi_cir": 15.0, "H": 0.95,
+    }
+    bounds = {}
+    for j, name in enumerate(PCA_PARAM_NAMES):
+        p1 = float(np.percentile(X[:, j], 1))
+        p99 = float(np.percentile(X[:, j], 99))
+        span = p99 - p1
+        lo = p1 - margin_frac * span
+        hi = p99 + margin_frac * span
+        lo = max(lo, physical_floor[name])
+        hi = min(hi, physical_ceil[name])
+        bounds[name] = (lo, hi)
+    # Fixed params keep default bounds
+    for name in FIXED_PARAMS:
+        bounds[name] = PARAM_BOUNDS[name]
+    return bounds
+
+
 def load_is_calibrations(results_dir: str, pair_name: str, is_cutoff: str = "2018-01-01"):
     """Load IS-period calibration vectors from calibrations.json.
 
     Returns (n_days, 5) matrix with columns matching PCA_PARAM_NAMES:
       [kappa0, alpha_cir, theta_cir, xi_cir, H]
 
-    Uses H_log_qv as the primary Hurst estimate (robust on hourly spreads).
-    Falls back to H_whittle only if H_log_qv is missing.
+    Uses corrected H ensemble: median of {H_dfa, H_rs, H_variogram, H_gph}.
+    Requires at least 2 valid estimators per calibration window.
     """
     path = os.path.join(results_dir, pair_name, "calibrations.json")
     with open(path) as f:
@@ -72,12 +106,14 @@ def load_is_calibrations(results_dir: str, pair_name: str, is_cutoff: str = "201
     for cal in data["calibrations"]:
         if cal["date"] >= is_cutoff:
             continue
-        # Prefer H_log_qv (robust on short stationary series)
-        H = cal.get("H_log_qv")
-        if H is None or not np.isfinite(H):
-            H = cal.get("H_whittle")
-        if H is None or not np.isfinite(H):
+        # Corrected ensemble: median of 4 classical estimators
+        h_vals = [
+            cal[k] for k in ("H_dfa", "H_rs", "H_variogram", "H_gph")
+            if cal.get(k) is not None and np.isfinite(cal[k]) and 0.05 < cal[k] < 0.95
+        ]
+        if len(h_vals) < 2:
             continue
+        H = float(np.median(h_vals))
         # Prefer structural (bias-corrected) fields when available
         kappa0 = cal.get("kappa0_structural") or cal["kappa0"]
         alpha_cir = cal.get("alpha_cir_structural") or cal["alpha_cir"]
@@ -100,6 +136,7 @@ def build_grid(
     var_threshold: float = 0.90,
     margin_frac: float = 0.15,
     seed: int = 42,
+    bounds_override: dict[str, tuple[float, float]] | None = None,
 ) -> tuple[np.ndarray, dict]:
     """PCA + LHS grid construction on calibrated parameters.
 
@@ -114,12 +151,20 @@ def build_grid(
     var_threshold : cumulative variance threshold for PCA
     margin_frac : safety margin on PC ranges (fraction)
     seed : RNG seed for LHS
+    bounds_override : per-parameter (min, max) bounds; if None, uses
+        data-driven bounds computed from X
 
     Returns
     -------
     grid_7d : (n_grid, 7) grid in full parameter space (PARAM_NAMES order)
     info : dict with PCA diagnostics
     """
+    if bounds_override is None:
+        bounds_override = compute_data_driven_bounds(X, margin_frac=0.20)
+        print(f"  Data-driven bounds:")
+        for name in PCA_PARAM_NAMES:
+            lo, hi = bounds_override[name]
+            print(f"    {name:15s}: [{lo:.4f}, {hi:.4f}]")
     from sklearn.preprocessing import StandardScaler
     from sklearn.decomposition import PCA
     from scipy.stats.qmc import LatinHypercube
@@ -168,9 +213,9 @@ def build_grid(
     grid_std = pca.inverse_transform(lhs_full)
     grid_5d = scaler.inverse_transform(grid_std)
 
-    # Clip PCA dimensions to physical bounds
+    # Clip PCA dimensions to bounds
     for j, name in enumerate(PCA_PARAM_NAMES):
-        lo, hi = PARAM_BOUNDS[name]
+        lo, hi = bounds_override.get(name, PARAM_BOUNDS[name])
         grid_5d[:, j] = np.clip(grid_5d[:, j], lo, hi)
 
     # --- Assemble full 7D grid (PARAM_NAMES order) ---

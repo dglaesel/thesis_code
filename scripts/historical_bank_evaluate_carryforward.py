@@ -145,7 +145,7 @@ def _rollout_carryforward_signature(
 
             cal = _find_most_recent_cal(cal_by_date, bar_date, all_dates_sorted)
             if cal is not None:
-                new_gp_idx = find_closest_grid_point(
+                new_gp_idx, match_dist, match_oob = find_closest_grid_point(
                     cal, grid_matrix_std, grid_means, grid_stds,
                 )
                 global_bar = bar_start_global + k
@@ -176,6 +176,8 @@ def _rollout_carryforward_signature(
                     "sizing": decision.sizing,
                     "Z_start": round(float(z_np[0, k]), 6),
                     "Q_start": round(Q, 6),
+                    "match_dist": round(match_dist, 4),
+                    "match_oob": match_oob,
                 })
 
         # Policy action

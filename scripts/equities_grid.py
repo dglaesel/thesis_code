@@ -45,13 +45,14 @@ def load_is_calibrations_equity(
     for cal in data["calibrations"]:
         if cal["date"] >= is_cutoff:
             continue
-        H = cal.get("H_log_qv")
-        if H is None or not np.isfinite(H):
-            H = cal.get("H_seg_sig")
-        if H is None or not np.isfinite(H):
-            H = cal.get("H_whittle")
-        if H is None or not np.isfinite(H):
+        # Corrected ensemble: median of 4 classical estimators
+        h_vals = [
+            cal[k] for k in ("H_dfa", "H_rs", "H_variogram", "H_gph")
+            if cal.get(k) is not None and np.isfinite(cal[k]) and 0.05 < cal[k] < 0.95
+        ]
+        if len(h_vals) < 2:
             continue
+        H = float(np.median(h_vals))
         kappa0 = cal.get("kappa0_structural") or cal["kappa0"]
         alpha_cir = cal.get("alpha_cir_structural") or cal["alpha_cir"]
         rows.append([

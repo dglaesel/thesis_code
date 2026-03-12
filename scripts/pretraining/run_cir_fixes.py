@@ -288,10 +288,15 @@ def main() -> None:
         cals, args.n_bootstrap, args.seed, dt, n_workers=args.workers
     )
 
-    # Save corrected calibrations
+    # Save corrected calibrations (wrap in same format as original)
     corr_path = os.path.join(args.output, "corrected_calibrations.json")
+    corrected_cals = correction_result["corrected_calibrations"]
+    if isinstance(cal_data, dict) and "calibrations" in cal_data:
+        corr_output = {**cal_data, "calibrations": corrected_cals}
+    else:
+        corr_output = corrected_cals
     with open(corr_path, "w") as f:
-        json.dump(correction_result["corrected_calibrations"], f, indent=2)
+        json.dump(corr_output, f, indent=2)
     logger.info("Saved corrected calibrations to %s", corr_path)
 
     # Save bias summary

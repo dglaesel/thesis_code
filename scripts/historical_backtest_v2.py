@@ -173,8 +173,9 @@ class AssetConfig:
 # Helpers (unchanged from prior v2 — metric support)
 # ---------------------------------------------------------------------------
 
-# Working H estimator keys (exclude broken Whittle=0.99 and Variogram=0.01)
-ENSEMBLE_H_KEYS = ["H_log_qv", "H_seg_sig", "H_dfa", "H_rs", "H_gph"]
+# Corrected H ensemble: 4 classical estimators (removed H_log_qv and H_seg_sig
+# which are systematically biased upward — see grid_mismatch_investigation_report)
+ENSEMBLE_H_KEYS = ["H_dfa", "H_rs", "H_variogram", "H_gph"]
 
 
 def _autocorrelation(x: np.ndarray, lag: int) -> float:
@@ -193,8 +194,8 @@ def _autocorrelation(x: np.ndarray, lag: int) -> float:
 def _get_ensemble_H(cal: dict, method: str = "ensemble") -> float | None:
     """Extract Hurst exponent from calibration record.
 
-    method="ensemble": median of 5 working estimators (robust).
-    method="log_qv":   single estimator (original behaviour).
+    method="ensemble": median of 4 corrected estimators (robust).
+    method="log_qv":   single estimator (original behaviour, deprecated).
     """
     if method == "ensemble":
         candidates = []
@@ -207,7 +208,7 @@ def _get_ensemble_H(cal: dict, method: str = "ensemble") -> float | None:
         return float(np.median(candidates))
     else:
         key = f"H_{method}" if not method.startswith("H_") else method
-        H = cal.get(key) or cal.get("H_log_qv") or cal.get("H")
+        H = cal.get(key) or cal.get("H")
         if H is None or not np.isfinite(H):
             return None
         return float(np.clip(H, 0.05, 0.95))

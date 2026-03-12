@@ -590,7 +590,9 @@ def calibrate_pair(
                         )
                         current_rho_corrected = rho_corrected
                         rho_clipped = float(np.clip(rho_corrected, 1e-6, 1.0 - 1e-6))
-                        current_kappa0_structural = -math.log(rho_clipped) / dt_daily
+                        current_kappa0_structural = min(
+                            -math.log(rho_clipped) / dt_daily, 87.3
+                        )  # cap: half-life >= 2 trading days
                     except Exception:
                         pass
 

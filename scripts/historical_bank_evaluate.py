@@ -95,9 +95,20 @@ def find_closest_grid_point(
     grid_matrix_std: np.ndarray,
     grid_means: np.ndarray,
     grid_stds: np.ndarray,
-) -> int:
-    """Find grid point closest to calibration in standardised L2 distance."""
-    H = cal.get("H_log_qv") or cal.get("H_whittle", 0.5)
+) -> tuple[int, float, bool]:
+    """Find grid point closest to calibration in standardised L2 distance.
+
+    Returns (grid_idx, distance, out_of_bounds).
+    out_of_bounds is True if the calibration vector falls outside the
+    standardised range of the grid in any dimension.
+    """
+    # Corrected ensemble: median of 4 classical estimators
+    h_vals = [
+        cal[k] for k in ("H_dfa", "H_rs", "H_variogram", "H_gph")
+        if cal.get(k) is not None and np.isfinite(cal[k]) and 0.05 < cal[k] < 0.95
+    ]
+    H = float(np.median(h_vals)) if len(h_vals) >= 2 else 0.5
+
     kappa0 = cal.get("kappa0_structural") or cal.get("kappa0", 5.0)
     alpha_cir = cal.get("alpha_cir_structural") or cal.get("alpha_cir", 3.0)
 
@@ -111,7 +122,15 @@ def find_closest_grid_point(
 
     vec_std = (vec - grid_means) / grid_stds
     dists = np.linalg.norm(grid_matrix_std - vec_std, axis=1)
-    return int(np.argmin(dists))
+
+    best_idx = int(np.argmin(dists))
+    min_dist = float(dists[best_idx])
+
+    grid_min = grid_matrix_std.min(axis=0)
+    grid_max = grid_matrix_std.max(axis=0)
+    oob = bool(np.any(vec_std < grid_min) or np.any(vec_std > grid_max))
+
+    return best_idx, min_dist, oob
 
 
 # ---------------------------------------------------------------------------
@@ -449,7 +468,7 @@ def _rollout_daily_recal_signature(
             cal = _find_most_recent_cal(cal_by_date, bar_date, all_dates_sorted)
 
             if cal is not None:
-                new_gp_idx = find_closest_grid_point(
+                new_gp_idx, match_dist, match_oob = find_closest_grid_point(
                     cal, grid_matrix_std, grid_means, grid_stds,
                 )
                 # Re-evaluate overlay on spread up to this bar
@@ -479,6 +498,8 @@ def _rollout_daily_recal_signature(
                 n_recals += 1
                 day_log.append({
                     "date": bar_date, "step": k, "gp": gp_idx,
+                    "match_dist": round(match_dist, 4),
+                    "match_oob": match_oob,
                     "trade": decision.trade,
                     "sizing": decision.sizing,
                     "Z_start": round(float(z_np[0, k]), 6),
