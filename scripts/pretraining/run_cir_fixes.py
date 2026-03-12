@@ -34,17 +34,17 @@ logger = logging.getLogger(__name__)
 
 
 def _correct_single_cal(
-    args: Tuple[int, Dict[str, Any], int, int, float],
+    args: Tuple[int, Dict[str, Any], int, int, float, int],
 ) -> Tuple[int, Dict[str, Any], bool, float, float, float]:
     """Worker function: correct a single calibration point.
 
     Args:
-        args: (index, cal_dict, n_bootstrap, seed, dt)
+        args: (index, cal_dict, n_bootstrap, seed, dt, n_obs)
 
     Returns:
         (index, corrected_cal, success, bias_alpha, bias_theta, bias_xi)
     """
-    i, cal, n_bootstrap, seed, dt = args
+    i, cal, n_bootstrap, seed, dt, n_obs = args
 
     alpha = cal.get("alpha_cir")
     theta = cal.get("theta_cir")
@@ -66,7 +66,6 @@ def _correct_single_cal(
         corrector = CIRBiasCorrector(n_bootstrap=n_bootstrap, seed=seed)
         mle = CIRParams(alpha=alpha, theta=theta, xi=xi)
         V0 = cal.get("V0_cir", theta)
-        n_obs = 60
         V_sim = corrector.simulate_exact(mle, V0, n_obs, dt, seed + i)
         result = corrector.correct(V_sim, dt, mle)
 
@@ -87,6 +86,7 @@ def _apply_bias_correction(
     n_bootstrap: int,
     seed: int,
     dt: float,
+    n_obs: int = 252,
     n_workers: int = 1,
 ) -> Dict[str, Any]:
     """Apply bootstrap bias correction to all calibrations with CIR params.
@@ -95,14 +95,15 @@ def _apply_bias_correction(
         calibrations: List of calibration dicts from calibrations.json.
         n_bootstrap: Number of bootstrap reps.
         seed: Random seed.
-        dt: Sampling interval (1/252 for daily, 1/(252*7) for hourly).
+        dt: Sampling interval (1/252 for daily RV).
+        n_obs: Number of observations in CIR estimation window (default 252).
         n_workers: Number of parallel workers (default 1 = serial).
 
     Returns:
         Dict with corrected calibrations and aggregate bias summary.
     """
     work_items = [
-        (i, cal, n_bootstrap, seed, dt) for i, cal in enumerate(calibrations)
+        (i, cal, n_bootstrap, seed, dt, n_obs) for i, cal in enumerate(calibrations)
     ]
 
     n_total = len(calibrations)
@@ -249,6 +250,12 @@ def main() -> None:
         default=["horizon_1d", "horizon_5d", "horizon_10d"],
     )
     parser.add_argument(
+        "--n-obs",
+        type=int,
+        default=252,
+        help="Number of observations in CIR estimation window (default 252 = lookback_cir)",
+    )
+    parser.add_argument(
         "--workers",
         type=int,
         default=0,
@@ -261,11 +268,12 @@ def main() -> None:
 
     os.makedirs(args.output, exist_ok=True)
 
-    # Sampling interval
+    # Sampling interval: CIR is always fitted on daily RV via calibrate_cir_log_ou
+    # which uses dt=1/252 regardless of the underlying bar frequency.
     dt_map = {
-        "petroleum": 1.0 / (252 * 7),  # hourly
-        "crypto": 1.0 / (365 * 24),  # hourly
-        "equities": 1.0 / 252,  # daily
+        "petroleum": 1.0 / 252,  # daily RV (NOT hourly spread)
+        "crypto": 1.0 / 365,  # daily RV
+        "equities": 1.0 / 252,  # daily RV
     }
     dt = dt_map[args.asset_class]
 
@@ -285,7 +293,8 @@ def main() -> None:
         cals = [cal_data]
 
     correction_result = _apply_bias_correction(
-        cals, args.n_bootstrap, args.seed, dt, n_workers=args.workers
+        cals, args.n_bootstrap, args.seed, dt,
+        n_obs=args.n_obs, n_workers=args.workers,
     )
 
     # Save corrected calibrations (wrap in same format as original)
