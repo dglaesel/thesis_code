@@ -13,7 +13,7 @@
 # Rerun ONLY what's missing/failed from the 1103 session:
 #
 #   1. Petroleum:  CIR bias correction → re-backtest with corrected params
-#   2. Equities:   CIR bias correction → re-backtest with corrected params
+#   2. Equities:   V_MA CIR bias correction → re-backtest with corrected params
 #
 # Crypto omitted — needs dynamic pair selection, handled separately.
 #
@@ -52,11 +52,9 @@ tar_results() {
         results/historical_adjusted/petroleum/backtest_v2_corrected.json \
         results/equities/V_MA/*/cir_fixes/ \
         results/equities/V_MA/*/backtest_v2_corrected.json \
-        results/equities/XLF_VFH/*/cir_fixes/ \
-        results/equities/XLF_VFH/*/backtest_v2_corrected.json \
         2>/dev/null || tar czf "${OUT}" \
             results/historical_adjusted/petroleum/cir_fixes/ \
-            results/equities/ \
+            results/equities/V_MA/ \
             2>/dev/null || true
     if [ -f "${OUT}" ] && [ -s "${OUT}" ]; then
         ls -lh "${OUT}"
@@ -134,10 +132,10 @@ echo " 2/2  EQUITIES: CIR Correction → Re-Backtest"
 echo "############################################################"
 T2_START=$(date +%s)
 
-PAIRS="V_MA XLF_VFH"
 FREQS="5min 15min 30min"
 
-for PAIR in ${PAIRS}; do
+# --- CIR correction + re-backtest (V_MA only) ---
+for PAIR in V_MA; do
     for FREQ in ${FREQS}; do
         CAL_FILE="results/equities/${PAIR}/${FREQ}/calibrations.json"
         BT_FILE="results/equities/${PAIR}/${FREQ}/backtest_v2.json"
@@ -193,4 +191,4 @@ echo "  Finished:       $(date)"
 echo ""
 echo "  Output files per asset class:"
 echo "    Petroleum: ${ADJ_RESULTS}/petroleum/cir_fixes/ + backtest_v2_corrected.json"
-echo "    Equities:  results/equities/{pair}/{freq}/cir_fixes/ + backtest_v2_corrected.json"
+echo "    Equities:  results/equities/V_MA/{freq}/cir_fixes/ + backtest_v2_corrected.json"
