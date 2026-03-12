@@ -235,3 +235,48 @@ class PretrainingConfig:
     screening_frequencies: List[str] = field(
         default_factory=lambda: ["5min", "15min", "1h", "4h", "daily"]
     )
+
+
+# ---------------------------------------------------------------------------
+# Q-Max derivation (asset-agnostic position limit from IS data)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class QMaxConfig:
+    """Configuration for data-driven Q-max position limit derivation.
+
+    The Q-max limit ensures that the 99% daily VaR at max position
+    stays within a risk budget.  The budget is calibrated from a
+    reference asset (petroleum, where Q_max=3.0 is known) and then
+    applied consistently to any asset.
+
+    Formula:
+        max_loss_per_dollar = Q_max_ref * sigma_daily_ref * k_sigma
+        q_max_asset = max_loss_per_dollar / (sigma_daily_asset * k_sigma)
+    """
+
+    is_cutoff: str                          # IS end date, e.g. "2018-01-01"
+    bar_file: str                           # path to bar CSV
+    cal_path: str                           # path to calibrations.json
+    close_a_col: str                        # asset A close column
+    close_b_col: str                        # asset B close column
+    time_col: str                           # timestamp column
+    tz: str = "America/Chicago"             # timezone for date derivation
+    confidence: float = 0.99                # VaR confidence level
+    reference_q_max: float = 3.0            # petroleum's known Q_max
+    reference_sigma_daily: Optional[float] = None  # if None, compute from bar_file
+    output_dir: str = "results"             # where to save qmax_result.json
+
+
+@dataclass
+class QMaxResult:
+    """Result of Q-max derivation."""
+
+    q_max: float                # final Q_max (rounded down to nearest 0.5)
+    q_max_raw: float            # exact value before rounding
+    sigma_daily: float          # IS daily spread volatility
+    max_loss_per_dollar: float  # implied risk tolerance (calibrated from reference)
+    k_sigma: float              # VaR quantile used
+    n_days_is: int              # number of IS trading days
+    reference_q_max: float      # the reference Q_max used for calibration
+    reference_sigma_daily: float  # the reference sigma_daily used

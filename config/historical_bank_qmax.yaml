@@ -48,6 +48,7 @@ phase2:
   iisignature_method: logsigjoin
   warm_restarts: 3
   epochs_per_audition: 30
+  windows_bars: [3, 7, 35]
   features_root: results/phase2/features
   runs_root: results/phase2/runs_qmax
   manifest_path: results/run_manifest_qmax.txt

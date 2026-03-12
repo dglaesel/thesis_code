@@ -1,0 +1,73 @@
+# Historical policy bank — Equities (V_MA) Q-MAX constrained variant
+# Mirrors historical_bank_qmax.yaml but with equities-specific parameters.
+#
+# Q_max is derived via run_derive_qmax.py (not hardcoded like petroleum).
+# Set q_max to the derived value after running the Q-max derivation.
+#
+# Used by: scripts/run_train.py, scripts/run_evaluate_carryforward.py
+
+# --- Top-level ---
+T: 1.0
+K: 500
+alpha: 0.05
+phi: 0.005
+eta: 0.0
+c: 0.001
+v_bar: 10.0
+Q_0: 0.0
+
+# --- Q-MAX constraint ---
+# Derived from IS data: sigma_daily=0.01104, ref petroleum Q_max=3.0
+# Q_max_raw=4.72, rounded down to 4.5
+q_max: 4.5
+random_q0: true
+
+# --- Phase 2 training settings ---
+phase2:
+  M: 131072
+  m_max: 4
+  num_epochs: 2500
+  batch_size: 4096
+  eval_every: 20
+  eval_batch_size: 4096
+  learning_rate: 1.0e-3
+  lr_factor: 0.5
+  lr_patience: 15
+  lr_cooldown: 5
+  lr_min: 1.0e-5
+  grad_clip: 1.0
+  train_frac: 0.8
+  val_frac_of_train: 0.2
+  split_mode: index
+  split_seed_offset: 12345
+  feature_dtype: float32
+  iisignature_method: logsigjoin
+  warm_restarts: 3
+  epochs_per_audition: 30
+  windows_bars: [12, 26, 130]
+  features_root: results/equities/V_MA/features
+  runs_root: results/equities/V_MA/runs_qmax
+  manifest_path: results/equities/V_MA/run_manifest_qmax.txt
+  integrator_L1: exact
+  spread_params:
+    mu: 0.0
+  baseline:
+    q_target: 1.0
+    ou_cz_grid: [0.5, 1.0, 2.0, 3.0, 5.0]
+    ou_cq_grid: [0.0, 0.5, 1.0, 2.0]
+    zscore_entry_grid: [1.0, 1.5, 2.0]
+    zscore_exit_grid: [0.0, 0.25, 0.5]
+
+# --- Tier 2 (CIR stochastic volatility + ESTAR) ---
+tier2:
+  kappa0: 5.0
+  delta_kappa: 0.0
+  gamma: 50.0
+  alpha_cir: 3.0
+  theta: 0.04
+  xi: 0.30
+  V0: 0.04
+  seed_cir_offset: 10000
+
+# --- Device ---
+device: cpu
