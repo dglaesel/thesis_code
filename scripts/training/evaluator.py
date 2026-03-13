@@ -206,6 +206,7 @@ class BankEvaluator:
             cfg.runs_root, features_root, grid_data["grid_points"], seeds,
             N=cfg.N, arch=cfg.arch, hidden=cfg.hidden, windows=ms_windows,
             run_id_prefix=cfg.run_id_prefix,
+            feature_id_prefix=cfg.feature_id_prefix or cfg.run_id_prefix,
         )
         n_with_stats = sum(1 for v in bank.values() if v["norm_stats"] is not None)
         print(f"  {len(bank)}/{grid_data['n_grid_points']} policies loaded, "

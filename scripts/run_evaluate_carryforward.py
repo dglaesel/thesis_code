@@ -57,6 +57,8 @@ def _parse_args() -> argparse.Namespace:
                     choices=list(OVERLAYS.keys()) + ["all"])
     p.add_argument("--oos-start", type=str, default=None)
     p.add_argument("--run-id-prefix", type=str, default="hist_bank_gp")
+    p.add_argument("--feature-id-prefix", type=str, default=None,
+                    help="Prefix for feature dirs (default: same as run-id-prefix)")
     p.add_argument("--output-dir", type=str, default=None)
     p.add_argument("--q-max", type=float, default=None)
     return p.parse_args()
@@ -94,6 +96,7 @@ def main():
         overlay_names=overlay_names,
         oos_start=oos_start,
         run_id_prefix=args.run_id_prefix,
+        feature_id_prefix=args.feature_id_prefix,
         output_dir=args.output_dir,
         q_max=args.q_max,
         liquidation_runs_root=args.liquidation_runs_root,

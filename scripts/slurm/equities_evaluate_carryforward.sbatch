@@ -44,6 +44,7 @@ python scripts/run_evaluate_carryforward.py \
   --seeds 0,1,2 \
   --oos-start 2022-01-01 \
   --run-id-prefix eq_vma_qm_gp \
+  --feature-id-prefix eq_vma_gp \
   --overlay all \
   --output-dir results/equities/V_MA/eval_carryforward
 

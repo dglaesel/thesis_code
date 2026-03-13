@@ -283,6 +283,7 @@ class EvalConfig:
     overlay_names: tuple[str, ...] = ("none",)
     oos_start: str = "2018-01-01"
     run_id_prefix: str = "hist_bank_gp"
+    feature_id_prefix: Optional[str] = None  # defaults to run_id_prefix
     output_dir: Optional[str] = None
     q_max: Optional[float] = None
     # Carry-forward specific
