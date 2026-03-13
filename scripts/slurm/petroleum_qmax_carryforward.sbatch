@@ -43,6 +43,7 @@ python scripts/run_evaluate_carryforward.py \
   --oos-start 2018-01-01 \
   --run-id-prefix petro_qm_gp \
   --overlay all \
+  --q-max 3.0 \
   --output-dir results/historical/petroleum/eval_qmax_carryforward
 
 echo "[pt-cf] completed $(date)"

@@ -45,6 +45,7 @@ python scripts/run_evaluate.py \
   --run-id-prefix eq_vma_qm_gp \
   --feature-id-prefix eq_vma_gp \
   --overlay all \
+  --q-max 4.5 \
   --output-dir results/equities/V_MA/eval
 
 echo "[eq-eval] completed $(date)"
