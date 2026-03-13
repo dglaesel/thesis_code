@@ -93,7 +93,7 @@ if [ -n "$EXCLUDE" ]; then
 fi
 
 JOB=$(sbatch --parsable \
-  --array=0-${LAST}%20 \
+  --array=0-${LAST} \
   --export=ALL,TASKLIST="${RESUBMIT_TASKLIST}" \
   ${EXCLUDE_FLAG} \
   scripts/slurm/equities_train_qmax.sbatch)
