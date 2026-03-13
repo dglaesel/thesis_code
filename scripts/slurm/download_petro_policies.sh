@@ -22,7 +22,7 @@ if [ "$N" -eq 0 ]; then
 fi
 
 # Also grab the param grid
-GRID="results/param_grid.json"
+GRID="results/historical/petroleum/param_grid.json"
 if [ -f "${GRID}" ]; then
     echo "${GRID}" >> "${TMPLIST}"
     echo "Including param_grid.json"
