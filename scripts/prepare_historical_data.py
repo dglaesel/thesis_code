@@ -215,16 +215,22 @@ def compute_daily_rv(
 # ---------------------------------------------------------------------------
 # 7. Hourly aggregation
 # ---------------------------------------------------------------------------
-def aggregate_to_hourly(df: pd.DataFrame, exchange: str) -> pd.DataFrame:
-    """
-    Aggregate 1-min bars to hourly OHLCV.
-    Drops the NYMEX 4 PM CT maintenance bin (near-empty straggler bars).
-    Flags partial bars (< 55 bars in the hour).
+def aggregate_to_bars(df: pd.DataFrame, exchange: str, freq: str = "1h") -> pd.DataFrame:
+    """Aggregate 1-min bars to the given frequency OHLCV.
+
+    Args:
+        df: DataFrame with 1-min bars (must have 'ts_ct', 'open', 'high', 'low', 'close', 'volume').
+        exchange: "NYMEX" or "CBOT" (for maintenance bin filtering).
+        freq: Pandas frequency string, e.g. "1h", "15min", "30min".
+
+    Returns:
+        Aggregated DataFrame with columns: hour_bin, open, high, low, close,
+        volume, n_bars, is_partial, is_day_session.
     """
     work = df.copy()
-    work["hour_bin"] = work["ts_ct"].dt.floor("h")
+    work["hour_bin"] = work["ts_ct"].dt.floor(freq)
 
-    hourly = work.groupby("hour_bin").agg(
+    agg = work.groupby("hour_bin").agg(
         open=("open", "first"),
         high=("high", "max"),
         low=("low", "min"),
@@ -233,27 +239,36 @@ def aggregate_to_hourly(df: pd.DataFrame, exchange: str) -> pd.DataFrame:
         n_bars=("open", "count"),
     ).reset_index()
 
-    # Drop NYMEX 4 PM CT maintenance bin
+    # Drop NYMEX 4 PM CT maintenance bin (only for hourly — sub-hourly bins
+    # within that hour are near-empty too)
     if exchange == "NYMEX":
-        mask_4pm = hourly["hour_bin"].dt.tz_convert(CT).dt.hour == 16
+        mask_4pm = agg["hour_bin"].dt.tz_convert(CT).dt.hour == 16
         n_dropped = mask_4pm.sum()
-        hourly = hourly[~mask_4pm].copy()
-        print(f"  Dropped {n_dropped} NYMEX 4 PM CT maintenance bins")
+        agg = agg[~mask_4pm].copy()
+        if n_dropped:
+            print(f"  Dropped {n_dropped} NYMEX 4 PM CT maintenance bins")
 
-    # Flag partial bars
-    hourly["is_partial"] = hourly["n_bars"] < 55
+    # Flag partial bars (expected count depends on frequency)
+    freq_minutes = pd.tseries.frequencies.to_offset(freq).nanos // 60_000_000_000
+    expected_per_bin = max(freq_minutes - 1, 1)
+    agg["is_partial"] = agg["n_bars"] < (expected_per_bin * 0.9)
 
-    # Add day-session flag for downstream Whittle/ESTAR
-    hour_ct = hourly["hour_bin"].dt.tz_convert(CT).dt.hour
+    # Day-session flag
+    hour_ct = agg["hour_bin"].dt.tz_convert(CT).dt.hour
     if exchange == "CBOT":
-        hourly["is_day_session"] = hour_ct.isin(CBOT_DAY_HOURS)
+        agg["is_day_session"] = hour_ct.isin(CBOT_DAY_HOURS)
     else:
-        hourly["is_day_session"] = hour_ct.isin(NYMEX_DAY_HOURS)
+        agg["is_day_session"] = hour_ct.isin(NYMEX_DAY_HOURS)
 
-    # Drop empty bins (n_bars == 0)
-    hourly = hourly[hourly["n_bars"] > 0].reset_index(drop=True)
+    # Drop empty bins
+    agg = agg[agg["n_bars"] > 0].reset_index(drop=True)
 
-    return hourly
+    return agg
+
+
+def aggregate_to_hourly(df: pd.DataFrame, exchange: str) -> pd.DataFrame:
+    """Aggregate 1-min bars to hourly OHLCV (backward-compatible wrapper)."""
+    return aggregate_to_bars(df, exchange, freq="1h")
 
 
 # ---------------------------------------------------------------------------
@@ -292,6 +307,7 @@ def process_pair(
     file_a: str,
     file_b: str,
     exchange: str,
+    extra_freqs: list[str] | None = None,
 ) -> dict:
     """Full preprocessing pipeline for one pair."""
     name_a = file_a.split("_")[0]  # e.g. "ZS"
@@ -451,6 +467,22 @@ def process_pair(
         print(f"  Day-session aligned bars: {n_day_aligned:,} "
               f"(for Whittle/ESTAR estimation)")
 
+    # --- Extra frequency aggregation (e.g. 15min, 30min) ---
+    if extra_freqs:
+        for freq in extra_freqs:
+            print(f"\nAggregating to {freq} OHLCV...")
+            freq_a = aggregate_to_bars(df_a, exchange, freq=freq)
+            freq_b = aggregate_to_bars(df_b, exchange, freq=freq)
+            print(f"  {name_a}: {len(freq_a):,} {freq} bars")
+            print(f"  {name_b}: {len(freq_b):,} {freq} bars")
+
+            freq_aligned, freq_align_report = align_pair(freq_a, freq_b, name_a, name_b)
+            freq_path = os.path.join(pair_dir, f"{freq}.csv")
+            freq_aligned.to_csv(freq_path, index=False)
+            print(f"  Saved {freq_path} ({len(freq_aligned):,} rows)")
+
+            pair_report[f"{freq}_alignment"] = freq_align_report
+
     return pair_report
 
 
@@ -478,6 +510,13 @@ def main():
         help="Which pairs to process (e.g. soybean_crush petroleum). "
              "Default: all pairs.",
     )
+    parser.add_argument(
+        "--extra-freqs",
+        nargs="*",
+        default=None,
+        help="Additional bar frequencies to produce (e.g. 15min 30min). "
+             "Hourly is always produced. Each produces a separate CSV.",
+    )
     args = parser.parse_args()
 
     raw_dir = args.raw_dir
@@ -497,7 +536,8 @@ def main():
     for pair_name, file_a, file_b, exchange in PAIRS:
         if args.pairs and pair_name not in args.pairs:
             continue
-        report = process_pair(raw_dir, out_dir, pair_name, file_a, file_b, exchange)
+        report = process_pair(raw_dir, out_dir, pair_name, file_a, file_b, exchange,
+                              extra_freqs=args.extra_freqs)
         all_reports[pair_name] = report
 
     # Save combined validation report

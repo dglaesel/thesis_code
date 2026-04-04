@@ -389,13 +389,17 @@ def main():
     lp2 = np.log(df["close_RB"].values.astype(np.float64))
 
     cal_hedge_by_date = {}
+    cal_alpha_by_date = {}
     for c_rec in calibrations:
         cal_hedge_by_date[c_rec["date"]] = c_rec.get("hedge_ratio", 1.0)
+        cal_alpha_by_date[c_rec["date"]] = c_rec.get("alpha_kalman", 0.0)
     cal_dates_sorted = sorted(cal_hedge_by_date.keys())
 
     date_strs = df["date_str"].values
     hedge_ratios = np.empty(len(df), dtype=np.float64)
+    alpha_values = np.empty(len(df), dtype=np.float64)
     current_hr = cal_hedge_by_date.get(cal_dates_sorted[0], 1.0)
+    current_al = cal_alpha_by_date.get(cal_dates_sorted[0], 0.0)
     cal_idx = 0
     for i in range(len(df)):
         d = date_strs[i]
@@ -403,9 +407,11 @@ def main():
             cal_idx += 1
         if cal_dates_sorted[cal_idx] <= d:
             current_hr = cal_hedge_by_date[cal_dates_sorted[cal_idx]]
+            current_al = cal_alpha_by_date[cal_dates_sorted[cal_idx]]
         hedge_ratios[i] = current_hr
+        alpha_values[i] = current_al
 
-    df["spread"] = lp1 - hedge_ratios * lp2
+    df["spread"] = lp1 - alpha_values - hedge_ratios * lp2
 
     # --- Spread context ---
     CONTRACT_SIZE = 42_000

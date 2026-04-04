@@ -31,7 +31,8 @@ from src.phase2_core import (
     rollout_baseline_rule,
     rollout_objective,
 )
-from src.policy import DNNPolicy, LinearPolicy
+from src.phase2_core import rollout_recurrent
+from src.policy import DNNPolicy, LinearPolicy, LSTMPolicy
 from src.repro_manifest import append_manifest_line, get_code_version_id, get_python_version, utc_now_iso
 
 from scripts.training.baselines import (
@@ -45,7 +46,7 @@ from scripts.training.config import TrainConfig, TrainResult
 from scripts.training.data_loader import load_data_views
 from scripts.training.features import extract_multiscale_features
 from scripts.training.metrics import compute_risk_block
-from scripts.training.rollout import rollout_qmax
+from scripts.training.rollout import rollout_qmax, rollout_qmax_recurrent
 
 
 class PolicyTrainer:
@@ -249,6 +250,8 @@ class PolicyTrainer:
             return LinearPolicy(dim_in).to(dtype=torch.float64, device=self.device)
         if arch == "adnn":
             return DNNPolicy(dim_in, hidden=hidden).to(dtype=torch.float64, device=self.device)
+        if arch == "alstm":
+            return LSTMPolicy(input_dim=2, hidden_dim=hidden).to(dtype=torch.float64, device=self.device)
         raise ValueError(f"Unknown arch '{arch}'")
 
     def _sample_q0(self, M: int) -> torch.Tensor | None:
@@ -261,8 +264,17 @@ class PolicyTrainer:
         return None
 
     def _rollout_fn(self, Z, features, policy, params, *, save_paths=False, Q0=None):
-        """Dispatch to rollout_qmax or rollout_objective."""
+        """Dispatch to the correct rollout based on policy type and Q-max."""
         cfg = self.config
+        is_rec = getattr(policy, "is_recurrent", False)
+        if is_rec:
+            if cfg.q_max:
+                return rollout_qmax_recurrent(
+                    Z=Z, policy=policy, params=params,
+                    q_max=cfg.q_max, Q0=Q0, save_paths=save_paths,
+                )
+            return rollout_recurrent(Z=Z, policy=policy, params=params,
+                                     save_paths=save_paths, Q0=Q0)
         if cfg.q_max:
             return rollout_qmax(
                 Z=Z, features=features, policy=policy, params=params,
@@ -276,6 +288,7 @@ class PolicyTrainer:
         window_feats_list, norm_stats,
     ) -> dict[str, float]:
         cfg = self.config
+        is_rec = getattr(policy, "is_recurrent", False)
         total = 0
         sum_j = sum_w = sum_q2 = sum_turn = 0.0
         wfl = window_feats_list or []
@@ -284,12 +297,15 @@ class PolicyTrainer:
         with torch.no_grad():
             for start in range(0, len(indices), cfg.eval_batch_size):
                 sl = indices[start: start + cfg.eval_batch_size]
-                feat = extract_multiscale_features(
-                    feats_mm, wfl, sl, dim_n, norm_stats,
-                    dtype=torch.float64, device=self.device,
-                )
                 z_t = torch.tensor(np.ascontiguousarray(z_mm[sl, :]),
                                    dtype=torch.float64, device=self.device)
+                if is_rec:
+                    feat = None
+                else:
+                    feat = extract_multiscale_features(
+                        feats_mm, wfl, sl, dim_n, norm_stats,
+                        dtype=torch.float64, device=self.device,
+                    )
                 j_path, aux = self._rollout_fn(z_t, feat, policy, params)
                 b = len(sl)
                 total += b
@@ -312,6 +328,7 @@ class PolicyTrainer:
         window_feats_list, norm_stats,
     ) -> dict[str, np.ndarray]:
         cfg = self.config
+        is_rec = getattr(policy, "is_recurrent", False)
         K_plus_1 = params.K + 1
         total = len(indices)
         W_path_all = np.empty((total, K_plus_1), dtype=np.float64)
@@ -325,12 +342,15 @@ class PolicyTrainer:
         with torch.no_grad():
             for start in range(0, total, cfg.eval_batch_size):
                 sl = indices[start: start + cfg.eval_batch_size]
-                feat = extract_multiscale_features(
-                    feats_mm, wfl, sl, dim_n, norm_stats,
-                    dtype=torch.float64, device=self.device,
-                )
                 z_t = torch.tensor(np.ascontiguousarray(z_mm[sl, :]),
                                    dtype=torch.float64, device=self.device)
+                if is_rec:
+                    feat = None
+                else:
+                    feat = extract_multiscale_features(
+                        feats_mm, wfl, sl, dim_n, norm_stats,
+                        dtype=torch.float64, device=self.device,
+                    )
                 _, aux = self._rollout_fn(z_t, feat, policy, params, save_paths=True)
                 b = len(sl)
                 W_path_all[cursor:cursor + b] = aux["W_path"].cpu().numpy()
@@ -406,18 +426,22 @@ class PolicyTrainer:
 
                 # Training step
                 batch_idx = rng.choice(train_sub_idx, size=min(cfg.batch_size, len(train_sub_idx)), replace=False)
+                is_rec = getattr(policy, "is_recurrent", False)
                 if data["mode"] == "index":
                     feat_src, z_src = data["pool_feats"], data["pool_z"]
                     wfl = window_feats_list
                 else:
                     feat_src, z_src = data["train_feats"], data["train_z"]
                     wfl = []
-                feat = extract_multiscale_features(
-                    feat_src, wfl, batch_idx, dim_n, norm_stats,
-                    dtype=torch.float64, device=self.device,
-                )
                 z_t = torch.tensor(np.ascontiguousarray(z_src[batch_idx, :]),
                                    dtype=torch.float64, device=self.device)
+                if is_rec:
+                    feat = None
+                else:
+                    feat = extract_multiscale_features(
+                        feat_src, wfl, batch_idx, dim_n, norm_stats,
+                        dtype=torch.float64, device=self.device,
+                    )
 
                 # Random Q0 for Q-max training
                 Q0 = self._sample_q0(len(batch_idx))
@@ -476,6 +500,7 @@ class PolicyTrainer:
             z_test = np.asarray(data["pool_z"][data["test_idx"], :], dtype=np.float64)
         else:
             # For independent split, use test arrays directly
+            is_rec = getattr(policy, "is_recurrent", False)
             test_total = 0
             sum_j = sum_w = sum_q2 = sum_turn = 0.0
             test_feats, test_z = data["test_feats"], data["test_z"]
@@ -483,14 +508,18 @@ class PolicyTrainer:
             with torch.no_grad():
                 for start in range(0, int(test_feats.shape[0]), cfg.eval_batch_size):
                     sl = slice(start, min(start + cfg.eval_batch_size, int(test_feats.shape[0])))
-                    feat = extract_multiscale_features(
-                        test_feats, [], sl, dim_n, norm_stats,
-                        dtype=torch.float64, device=self.device,
-                    )
                     z_t = torch.tensor(np.ascontiguousarray(test_z[sl, :]),
                                        dtype=torch.float64, device=self.device)
+                    if is_rec:
+                        feat = None
+                        b = z_t.shape[0]
+                    else:
+                        feat = extract_multiscale_features(
+                            test_feats, [], sl, dim_n, norm_stats,
+                            dtype=torch.float64, device=self.device,
+                        )
+                        b = int(feat.shape[0])
                     j_path, aux = self._rollout_fn(z_t, feat, policy, params)
-                    b = int(feat.shape[0])
                     test_total += b
                     sum_j += float(j_path.sum().item())
                     sum_w += float(aux["W_T"].sum().item())

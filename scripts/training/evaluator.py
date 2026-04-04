@@ -114,13 +114,17 @@ class BankEvaluator:
         lp_b = np.log(df[asset.close_b_col].values.astype(np.float64))
 
         cal_hedge_by_date = {}
+        cal_alpha_by_date = {}
         for c in calibrations:
             cal_hedge_by_date[c["date"]] = c.get("hedge_ratio", 1.0)
+            cal_alpha_by_date[c["date"]] = c.get("alpha_kalman", 0.0)
         cal_dates_sorted = sorted(cal_hedge_by_date.keys())
 
         date_strs = df["date_str"].values
         hedge_ratios = np.empty(len(df), dtype=np.float64)
+        alpha_values = np.empty(len(df), dtype=np.float64)
         current_hr = cal_hedge_by_date.get(cal_dates_sorted[0], 1.0)
+        current_al = cal_alpha_by_date.get(cal_dates_sorted[0], 0.0)
         cal_idx = 0
         for i in range(len(df)):
             d = date_strs[i]
@@ -128,9 +132,11 @@ class BankEvaluator:
                 cal_idx += 1
             if cal_dates_sorted[cal_idx] <= d:
                 current_hr = cal_hedge_by_date[cal_dates_sorted[cal_idx]]
+                current_al = cal_alpha_by_date[cal_dates_sorted[cal_idx]]
             hedge_ratios[i] = current_hr
+            alpha_values[i] = current_al
 
-        df["spread"] = lp_a - hedge_ratios * lp_b
+        df["spread"] = lp_a - alpha_values - hedge_ratios * lp_b
         df["hedge_ratio_used"] = hedge_ratios
 
         spread_full = df["spread"].values.astype(np.float64)

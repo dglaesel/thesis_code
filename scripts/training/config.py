@@ -120,7 +120,7 @@ class TrainConfig:
 
     # Policy
     N: int
-    arch: str                    # "alin" or "adnn"
+    arch: str                    # "alin", "adnn", or "alstm"
     hidden: int
     windows: tuple[int, ...]
 
@@ -234,7 +234,7 @@ class TrainConfig:
             lr_patience=int(p2.get("lr_patience", 15)),
             lr_cooldown=int(p2.get("lr_cooldown", 5)),
             lr_min=float(p2.get("lr_min", 1e-5)),
-            warm_restarts=int(p2.get("warm_restarts", 3)) if arch == "adnn" else 1,
+            warm_restarts=int(p2.get("warm_restarts", 3)) if arch in ("adnn", "alstm") else 1,
             epochs_per_audition=int(p2.get("epochs_per_audition", 30)),
             val_frac_of_train=float(p2.get("val_frac_of_train", 0.2)),
             q_max=q_max,
@@ -334,4 +334,6 @@ def _canonical_arch(arch: str) -> str:
         return "alin"
     if a in {"adnn", "A_dnn"}:
         return "adnn"
+    if a in {"alstm", "A_lstm"}:
+        return "alstm"
     raise ValueError(f"Unknown arch '{arch}'")

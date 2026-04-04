@@ -1,17 +1,18 @@
-"""Two-tier rolling calibration for SOL/ETH crypto perpetual futures.
+"""Two-tier rolling calibration for crypto perpetual futures (e.g. BTC/ETH).
 
 Uses the SAME calibration methods as the petroleum reference implementation:
   - estimate_ou_discrete() for OU parameter estimation
   - estimate_H_log_qv() for Hurst estimation (calibrated polynomial on log-QV)
   - andrews_median_unbiased_rho() for kappa0 bias correction
   - calibrate_cir_log_ou() for CIR vol parameters (mapped to 3/2 model)
+  - KalmanCointegrationFilter (2D) for time-varying alpha + beta hedge ratio
 
 Architecture mirrors historical_calibrate.py:
   - Tier 1 (structural, weekly, 90-day lookback): kappa0 via Andrews median-unbiased;
     3/2 vol params from daily RV via log-OU + Kendall
   - Tier 2 (state, every 6h = 72 bars, 30-day lookback): mu, V0,
     H (7 estimators: Whittle, log-QV, seg-sig, DFA, R/S, variogram, GPH),
-    Kalman hedge ratio (incremental)
+    2D Kalman hedge ratio (alpha_kalman + beta on log-price levels)
 
 Usage:
     python scripts/crypto/crypto_calibrate.py --config config/crypto.yaml
@@ -32,11 +33,11 @@ import yaml
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
 from scripts.historical_bias_corrections import (
+    KalmanCointegrationFilter,
     andrews_median_unbiased_rho,
     calibrate_cir_log_ou,
     kendall_bias_corrected_rho,
 )
-from scripts.crypto.crypto_prepare_data import _kalman_update_returns
 from scripts.historical_calibrate import (
     estimate_H_log_qv,
     estimate_ou_discrete,
@@ -285,9 +286,8 @@ def calibrate_crypto_pair(
     daily_rv = pd.read_csv(daily_rv_path)
     daily_rv["date"] = pd.to_datetime(daily_rv["date"]).dt.date
 
-    spread = bars["spread"].values
     timestamps = bars["timestamp"].values
-    n_bars = len(spread)
+    n_bars = len(bars)
 
     cal_cfg = config["calibration"]
     bars_per_day = config["bars_per_day"]
@@ -309,26 +309,32 @@ def calibrate_crypto_pair(
     qmle_horizon = vol_cfg["qmle_horizon"]
     alpha_ceil = vol_cfg.get("alpha_ceil", 30.0)
 
-    # Initialize Kalman on returns (crypto-specific, avoids level scale mismatch)
-    init_n = min(hedge_cfg.get("init_window", 2880), n_bars)
-    lp_a = np.log(bars["close_a"].values)
-    lp_b = np.log(bars["close_b"].values)
-    if init_n >= 20:
-        dlp_a = np.diff(lp_a[:init_n])
-        dlp_b = np.diff(lp_b[:init_n])
-        denom = float(dlp_b @ dlp_b)
-        beta_kalman = float(dlp_b @ dlp_a / denom) if denom > 1e-30 else 1.0
-    else:
-        beta_kalman = 1.0
-    P_kalman = 1.0
+    # Initialize 2D Kalman on log-price levels (alpha + beta state)
+    lp_a = np.log(bars["close_a"].values.astype(np.float64))
+    lp_b = np.log(bars["close_b"].values.astype(np.float64))
 
-    # Run Kalman forward on returns to accumulate state
-    for i in range(1, min(state_lookback_bars, n_bars)):
-        da = lp_a[i] - lp_a[i - 1]
-        db = lp_b[i] - lp_b[i - 1]
-        beta_kalman, P_kalman = _kalman_update_returns(
-            beta_kalman, P_kalman, da, db, kalman_delta, kalman_Ve,
-        )
+    kalman_filter = KalmanCointegrationFilter(
+        delta_alpha=kalman_delta * 0.1,  # alpha tracks 10x slower (same as petroleum)
+        delta_beta=kalman_delta,
+        Ve=kalman_Ve,
+    )
+    # Batch initialise on first min(2880, n_bars) observations
+    init_n = min(hedge_cfg.get("init_window", 2880), n_bars)
+    alpha_init, beta_init, _ = kalman_filter.fit_batch(lp_a[:init_n], lp_b[:init_n])
+    kalman_alpha = kalman_filter._alpha
+    beta_kalman = kalman_filter._beta
+
+    # Run Kalman forward on remaining warm-up bars
+    for i in range(init_n, min(state_lookback_bars, n_bars)):
+        kalman_filter.update(lp_a[i], lp_b[i])
+    kalman_alpha = kalman_filter._alpha
+    beta_kalman = kalman_filter._beta
+
+    # Recompute spread using 2D Kalman: Z = log(P1) - alpha - beta*log(P2)
+    # We build the full spread array incrementally (alpha/beta evolve via Kalman)
+    # For the warm-up portion, use the final warm-up alpha/beta for simplicity
+    spread = lp_a - kalman_alpha - beta_kalman * lp_b  # initial approximation
+    # (The per-bar spread is refined as Kalman updates below)
 
     # Tier 1 structural state
     structural_kappa0 = None
@@ -347,16 +353,17 @@ def calibrate_crypto_pair(
             print(f"  [{_iter_i}/{_total_iters}] bar={bar_idx}, elapsed={elapsed:.0f}s", flush=True)
         ts = str(timestamps[bar_idx])
 
-        # Update Kalman hedge ratio on returns (only new bars, no double-processing)
+        # Update 2D Kalman hedge ratio on log-price levels (only new bars)
         kalman_start = max(last_kalman_bar + 1, bar_idx - state_freq)
         for i in range(kalman_start, bar_idx):
-            if i < n_bars and i >= 1:
-                da = lp_a[i] - lp_a[i - 1]
-                db = lp_b[i] - lp_b[i - 1]
-                beta_kalman, P_kalman = _kalman_update_returns(
-                    beta_kalman, P_kalman, da, db, kalman_delta, kalman_Ve,
-                )
+            if i < n_bars:
+                kalman_filter.update(lp_a[i], lp_b[i])
+        kalman_alpha = kalman_filter._alpha
+        beta_kalman = kalman_filter._beta
         last_kalman_bar = bar_idx - 1
+
+        # Recompute spread at current bar using current Kalman state
+        spread[bar_idx] = lp_a[bar_idx] - kalman_alpha - beta_kalman * lp_b[bar_idx]
 
         # --- Tier 1: Structural update (weekly) ---
         if bar_idx - last_structural_bar >= structural_freq_bars:
@@ -498,9 +505,10 @@ def calibrate_crypto_pair(
             "rho_ols": round(rho_ols, 6),
             "sigma_resid": round(sigma_resid, 8),
             "V0_current": round(V0_current, 8),
-            # Kalman hedge
+            # Kalman hedge (2D: alpha + beta)
             "hedge_ratio": round(beta_kalman, 6),
-            "hedge_P": round(P_kalman, 8),
+            "hedge_ratio_method": "kalman_2d",
+            "alpha_kalman": round(kalman_alpha, 6),
             # Tier 1 structural
             "kappa0": round(structural_kappa0, 4) if structural_kappa0 else None,
             # 3/2 vol (from CIR log-OU mapping)

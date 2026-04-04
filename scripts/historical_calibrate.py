@@ -38,6 +38,7 @@ from historical_bias_corrections import (
     calibrate_cir_log_ou,
     kalman_hedge_ratio,
     kalman_update_incremental,
+    KalmanCointegrationFilter,
     determine_nonlinearity,
 )
 
@@ -470,7 +471,8 @@ def calibrate_pair(
     current_beta = None
     last_hedge_update = -999  # force update on first iteration
 
-    # Kalman filter state
+    # Kalman filter state (2D: [alpha, beta])
+    kalman_filter: KalmanCointegrationFilter | None = None
     kalman_beta = None
     kalman_P = None
     kalman_initialised = False
@@ -525,16 +527,18 @@ def calibrate_pair(
                 eg_beta, coint_p = estimate_hedge_ratio(p1_h, p2_h)
                 last_hedge_update = day_idx
 
-                # Initialise Kalman if needed
+                # Initialise 2D Kalman if needed
                 if use_kalman_hedge and not kalman_initialised:
                     lp1_init = np.log(p1_h)
                     lp2_init = np.log(p2_h)
-                    kalman_beta_arr, kalman_P_arr = kalman_hedge_ratio(
-                        lp1_init, lp2_init,
-                        delta=kalman_delta, Ve=kalman_Ve,
+                    kalman_filter = KalmanCointegrationFilter(
+                        delta_alpha=kalman_delta * 0.1,  # alpha tracks 10x slower
+                        delta_beta=kalman_delta,
+                        Ve=kalman_Ve,
                     )
-                    kalman_beta = float(kalman_beta_arr[-1])
-                    kalman_P = float(kalman_P_arr[-1])
+                    kalman_filter.fit_batch(lp1_init, lp2_init)
+                    kalman_beta = kalman_filter.beta
+                    kalman_P = float(kalman_filter._P[1, 1])  # beta variance
                     kalman_initialised = True
 
                 if not use_kalman_hedge:
@@ -547,24 +551,26 @@ def calibrate_pair(
         if current_beta is None:
             continue
 
-        # --- Kalman hedge ratio: incremental update (Area 3) ---
+        # --- Kalman hedge ratio: incremental update (Area 3b — 2D) ---
         if use_kalman_hedge and kalman_initialised:
-            # Update Kalman with today's day-session bars
+            # Update 2D Kalman with today's day-session bars
             today_mask = (df["date"] == cal_date) & df["is_day"]
             today_bars = df.loc[today_mask]
             for _, bar in today_bars.iterrows():
                 lp1_bar = math.log(bar[f"close_{name_a}"])
                 lp2_bar = math.log(bar[f"close_{name_b}"])
-                kalman_beta, kalman_P = kalman_update_incremental(
-                    kalman_beta, kalman_P, lp1_bar, lp2_bar,
-                    delta=kalman_delta, Ve=kalman_Ve,
-                )
+                kalman_filter.update(lp1_bar, lp2_bar)
+            kalman_beta = kalman_filter.beta
+            kalman_P = float(kalman_filter._P[1, 1])
             current_beta = kalman_beta
 
-        # Enforce economic bounds on hedge ratio
-        # HO/RB are both refined CL products — β must be positive and moderate
+        # Safety-net economic bounds on hedge ratio (wide — should never bind
+        # with 2D Kalman since alpha absorbs level shifts and stabilises beta)
         beta_unclamped = current_beta
-        current_beta = float(np.clip(current_beta, 0.3, 2.0))
+        current_beta = float(np.clip(current_beta, 0.1, 3.0))
+
+        # Extract Kalman alpha (intercept); 0 if using 1D Kalman or EG
+        kalman_alpha = kalman_filter.alpha if kalman_filter is not None else 0.0
 
         # --- Structural updates: kappa0 + CIR (quarterly, 252-day) ---
         if day_idx - last_structural_update >= structural_update_freq:
@@ -577,7 +583,7 @@ def calibrate_pair(
                 struct_close = df.loc[struct_mask].groupby("date").last()
                 p1_s = struct_close[f"close_{name_a}"].values
                 p2_s = struct_close[f"close_{name_b}"].values
-                spread_struct = np.log(p1_s) - current_beta * np.log(p2_s)
+                spread_struct = np.log(p1_s) - kalman_alpha - current_beta * np.log(p2_s)
 
                 if len(spread_struct) >= 30:
                     dt_daily = 1.0 / 252
@@ -622,14 +628,14 @@ def calibrate_pair(
         win_mask = df["date"].isin(window_dates) & df["is_day"]
         p1 = df.loc[win_mask, f"close_{name_a}"].values
         p2 = df.loc[win_mask, f"close_{name_b}"].values
-        spread_hourly = np.log(p1) - current_beta * np.log(p2)
+        spread_hourly = np.log(p1) - kalman_alpha - current_beta * np.log(p2)
 
         # --- Daily closing spread (last bar each day) for state variables ---
         win_df = df.loc[win_mask].copy()
         daily_close = win_df.groupby("date").last()
         p1_daily = daily_close[f"close_{name_a}"].values
         p2_daily = daily_close[f"close_{name_b}"].values
-        spread_daily = np.log(p1_daily) - current_beta * np.log(p2_daily)
+        spread_daily = np.log(p1_daily) - kalman_alpha - current_beta * np.log(p2_daily)
 
         if len(spread_daily) < 10:
             continue
@@ -716,8 +722,10 @@ def calibrate_pair(
             "hedge_ratio": round(current_beta, 6),
             "hedge_ratio_unclamped": round(beta_unclamped, 6),
             "coint_pvalue": round(coint_p, 6),
-            "hedge_ratio_method": "kalman" if use_kalman_hedge and kalman_initialised else "engle_granger",
+            "hedge_ratio_method": "kalman_2d" if use_kalman_hedge and kalman_initialised else "engle_granger",
             "hedge_ratio_uncertainty": round(kalman_P, 8) if kalman_P is not None else None,
+            "alpha_kalman": round(kalman_alpha, 6),
+            "alpha_uncertainty": round(float(kalman_filter._P[0, 0]), 8) if kalman_filter is not None else None,
             # Hurst
             "H_whittle": round(H_whittle, 4) if np.isfinite(H_whittle) else None,
             "H_log_qv": round(H_log_qv, 4) if np.isfinite(H_log_qv) else None,

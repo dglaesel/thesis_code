@@ -58,6 +58,7 @@ from historical_bias_corrections import (
     calibrate_cir_log_ou,
     kalman_hedge_ratio,
     kalman_update_incremental,
+    KalmanCointegrationFilter,
 )
 
 # ---------------------------------------------------------------------------
@@ -440,7 +441,8 @@ def calibrate_pair(
     coint_p = 1.0
     last_hedge_update = -999  # force update on first iteration
 
-    # Kalman filter state
+    # Kalman filter state (2D: [alpha, beta])
+    kalman_filter: KalmanCointegrationFilter | None = None
     kalman_beta = None
     kalman_P = None
     kalman_initialised = False
@@ -478,14 +480,16 @@ def calibrate_pair(
                 except Exception:
                     coint_p = 1.0
 
-                # Initialise Kalman if needed
+                # Initialise 2D Kalman if needed
                 if not kalman_initialised:
-                    kalman_beta_arr, kalman_P_arr = kalman_hedge_ratio(
-                        lp1_h, lp2_h,
-                        delta=kalman_delta, Ve=kalman_Ve,
+                    kalman_filter = KalmanCointegrationFilter(
+                        delta_alpha=kalman_delta * 0.1,  # alpha tracks 10x slower
+                        delta_beta=kalman_delta,
+                        Ve=kalman_Ve,
                     )
-                    kalman_beta = float(kalman_beta_arr[-1])
-                    kalman_P = float(kalman_P_arr[-1])
+                    kalman_filter.fit_batch(lp1_h, lp2_h)
+                    kalman_beta = kalman_filter.beta
+                    kalman_P = float(kalman_filter._P[1, 1])
                     kalman_initialised = True
 
                 current_beta = kalman_beta if kalman_initialised else 1.0
@@ -494,7 +498,7 @@ def calibrate_pair(
         if current_beta is None:
             continue
 
-        # --- Kalman hedge ratio: incremental update with today's daily close ---
+        # --- Kalman hedge ratio: incremental update with today's daily close (2D) ---
         if kalman_initialised:
             # Find today's daily close
             today_mask = np.array([d == cal_date for d in daily_dates])
@@ -503,11 +507,13 @@ def calibrate_pair(
                 idx_today = today_indices[-1]  # last entry for this date
                 lp1_bar = math.log(daily_close_a[idx_today])
                 lp2_bar = math.log(daily_close_b[idx_today])
-                kalman_beta, kalman_P = kalman_update_incremental(
-                    kalman_beta, kalman_P, lp1_bar, lp2_bar,
-                    delta=kalman_delta, Ve=kalman_Ve,
-                )
+                kalman_filter.update(lp1_bar, lp2_bar)
+                kalman_beta = kalman_filter.beta
+                kalman_P = float(kalman_filter._P[1, 1])
                 current_beta = kalman_beta
+
+        # Extract Kalman alpha (intercept); 0 if using 1D Kalman or not initialised
+        kalman_alpha = kalman_filter.alpha if kalman_filter is not None else 0.0
 
         # --- Structural updates: kappa0 + CIR (quarterly, 252-day) ---
         if day_idx - last_structural_update >= structural_update_freq:
@@ -519,7 +525,7 @@ def calibrate_pair(
             p2_s = daily_close_b[struct_mask]
 
             if len(p1_s) >= 30:
-                spread_struct = np.log(p1_s) - current_beta * np.log(p2_s)
+                spread_struct = np.log(p1_s) - kalman_alpha - current_beta * np.log(p2_s)
                 dt_daily = 1.0 / 252
 
                 try:
@@ -582,7 +588,7 @@ def calibrate_pair(
                 idx_arr = np.array(intraday_indices)
                 p1_intra = intraday_close_a[idx_arr]
                 p2_intra = intraday_close_b[idx_arr]
-                spread_intraday = np.log(p1_intra) - current_beta * np.log(p2_intra)
+                spread_intraday = np.log(p1_intra) - kalman_alpha - current_beta * np.log(p2_intra)
                 n_bars = len(spread_intraday)
 
                 H_whittle = estimate_hurst_whittle(spread_intraday)
@@ -604,7 +610,7 @@ def calibrate_pair(
         if len(p1_daily) < 10:
             continue
 
-        spread_daily = np.log(p1_daily) - current_beta * np.log(p2_daily)
+        spread_daily = np.log(p1_daily) - kalman_alpha - current_beta * np.log(p2_daily)
 
         # If no intraday data, estimate H from daily spread
         if not has_intraday or n_bars < 50:
@@ -675,8 +681,10 @@ def calibrate_pair(
             # Hedge ratio
             "hedge_ratio": round(current_beta, 6),
             "coint_pvalue": round(coint_p, 6),
-            "hedge_ratio_method": "kalman" if kalman_initialised else "none",
+            "hedge_ratio_method": "kalman_2d" if kalman_initialised else "none",
             "hedge_ratio_uncertainty": round(kalman_P, 8) if kalman_P is not None else None,
+            "alpha_kalman": round(kalman_alpha, 6),
+            "alpha_uncertainty": round(float(kalman_filter._P[0, 0]), 8) if kalman_filter is not None else None,
             # Hurst
             "H_whittle": round(H_whittle, 4) if np.isfinite(H_whittle) else None,
             "H_log_qv": round(H_log_qv, 4) if np.isfinite(H_log_qv) else None,

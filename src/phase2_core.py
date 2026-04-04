@@ -483,6 +483,65 @@ def rollout_objective(
     return J_path, aux
 
 
+def rollout_recurrent(
+    *,
+    Z: torch.Tensor,
+    policy: torch.nn.Module,
+    params: Phase2Params,
+    save_paths: bool = False,
+    Q0: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    """Roll out dynamics for a recurrent policy (e.g. LSTM).
+
+    The policy receives (z_k, Q_k) at each step and maintains internal
+    hidden state.  No precomputed features are needed.
+
+    Same objective as rollout_objective:
+        J = W_T - alpha * Q_T^2 - phi * integral(Q^2 dt)
+    """
+    M, K_plus_1 = Z.shape
+    dt = params.T / params.K
+
+    if Q0 is not None:
+        Q = Q0.clone().to(dtype=torch.float64, device=Z.device)
+    else:
+        Q = torch.full((M,), fill_value=params.Q0, dtype=torch.float64, device=Z.device)
+    W = torch.zeros(M, dtype=torch.float64, device=Z.device)
+    running_q2 = torch.zeros(M, dtype=torch.float64, device=Z.device)
+    turnover = torch.zeros(M, dtype=torch.float64, device=Z.device)
+
+    if save_paths:
+        W_path = torch.zeros((M, K_plus_1), dtype=torch.float64, device=Z.device)
+        Q_path = torch.zeros((M, K_plus_1), dtype=torch.float64, device=Z.device)
+        Q_path[:, 0] = Q
+
+    policy.reset(M, device=Z.device)
+
+    for k in range(params.K):
+        x_k = torch.stack([Z[:, k], Q], dim=1)  # (M, 2)
+        raw_v = policy(x_k)
+        v_k = torch.clamp(raw_v, -params.v_bar, params.v_bar)
+        dZ_k = Z[:, k + 1] - Z[:, k]
+
+        running_q2 = running_q2 + Q * Q * dt
+        turnover = turnover + torch.abs(v_k) * dt
+        W = W + Q * dZ_k - params.eta * v_k * v_k * dt - params.c * torch.abs(v_k) * dt
+        Q = Q + v_k * dt
+
+        if save_paths:
+            W_path[:, k + 1] = W
+            Q_path[:, k + 1] = Q
+
+    J_path = W - params.alpha * (Q * Q) - params.phi * running_q2
+    if not torch.isfinite(J_path).all():
+        raise FloatingPointError("Non-finite objective values detected during recurrent rollout.")
+    aux = {"W_T": W, "Q_T": Q, "turnover": turnover}
+    if save_paths:
+        aux["W_path"] = W_path
+        aux["Q_path"] = Q_path
+    return J_path, aux
+
+
 def rollout_baseline_rule(
     *,
     Z: np.ndarray,

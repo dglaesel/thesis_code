@@ -347,6 +347,173 @@ def kalman_update_incremental(
 
 
 # ============================================================================
+# Area 3b: 2D Kalman filter — cointegration with intercept
+# ============================================================================
+
+class KalmanCointegrationFilter:
+    """2D Kalman filter: lp1_t = alpha_t + beta_t * lp2_t + eps_t.
+
+    State:  x = [alpha, beta]^T,  F = I_2 (random walk)
+    Q = diag(delta_alpha, delta_beta)
+    R = Ve  (scalar observation noise)
+    H_t = [1, lp2_t]
+
+    The intercept alpha absorbs structural level shifts between the two
+    log-price series, stabilising beta and naturally demeaning the spread
+    (so mu -> ~0).  Setting delta_alpha=0 degenerates to the scalar
+    Kalman filter in Area 3.
+    """
+
+    def __init__(
+        self,
+        delta_alpha: float = 1e-5,
+        delta_beta: float = 1e-4,
+        Ve: float = 1e-3,
+    ) -> None:
+        self.delta_alpha = delta_alpha
+        self.delta_beta = delta_beta
+        self.Ve = Ve
+        self._alpha = 0.0
+        self._beta = 1.0
+        self._P = np.eye(2)  # 2x2 state covariance
+
+    # ------------------------------------------------------------------
+    # Batch initialisation
+    # ------------------------------------------------------------------
+
+    def fit_batch(
+        self,
+        lp1: np.ndarray,
+        lp2: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Run the full filter on a batch of observations.
+
+        Parameters
+        ----------
+        lp1, lp2 : log-price arrays of equal length n.
+
+        Returns
+        -------
+        (alpha_series, beta_series, P_series) where P_series is (n, 2, 2).
+        """
+        n = len(lp1)
+        alpha_out = np.zeros(n)
+        beta_out = np.zeros(n)
+        P_out = np.zeros((n, 2, 2))
+
+        # Initialise with OLS *with intercept* on first 20 obs
+        init_n = min(20, n)
+        if init_n >= 3:
+            X_init = np.column_stack([np.ones(init_n), lp2[:init_n]])
+            coefs, _, _, _ = np.linalg.lstsq(X_init, lp1[:init_n], rcond=None)
+            self._alpha = float(coefs[0])
+            self._beta = float(coefs[1])
+        else:
+            self._alpha = 0.0
+            self._beta = 1.0
+        self._P = np.eye(2)
+
+        alpha_out[0] = self._alpha
+        beta_out[0] = self._beta
+        P_out[0] = self._P.copy()
+
+        Q_mat = np.diag([self.delta_alpha, self.delta_beta])
+
+        for t in range(1, n):
+            # Predict
+            x_pred = np.array([self._alpha, self._beta])
+            P_pred = self._P + Q_mat
+
+            # Observation model: H_t = [1, lp2_t]
+            H_t = np.array([1.0, lp2[t]])
+            y_pred = H_t @ x_pred
+            innovation = lp1[t] - y_pred
+            S = H_t @ P_pred @ H_t + self.Ve
+            K = (P_pred @ H_t) / S  # (2,) Kalman gain
+
+            # Update
+            x_new = x_pred + K * innovation
+            self._P = P_pred - np.outer(K, H_t) @ P_pred
+            self._alpha = float(x_new[0])
+            self._beta = float(x_new[1])
+
+            alpha_out[t] = self._alpha
+            beta_out[t] = self._beta
+            P_out[t] = self._P.copy()
+
+        return alpha_out, beta_out, P_out
+
+    # ------------------------------------------------------------------
+    # Single-step incremental update
+    # ------------------------------------------------------------------
+
+    def update(self, lp1_t: float, lp2_t: float) -> tuple[float, float]:
+        """Single-step Kalman update for streaming use.
+
+        Returns (alpha, beta) after incorporating the new observation.
+        """
+        Q_mat = np.diag([self.delta_alpha, self.delta_beta])
+
+        # Predict
+        P_pred = self._P + Q_mat
+        x_pred = np.array([self._alpha, self._beta])
+
+        # Update
+        H_t = np.array([1.0, lp2_t])
+        S = H_t @ P_pred @ H_t + self.Ve
+        K = (P_pred @ H_t) / S
+        innovation = lp1_t - H_t @ x_pred
+        x_new = x_pred + K * innovation
+        self._P = P_pred - np.outer(K, H_t) @ P_pred
+
+        self._alpha = float(x_new[0])
+        self._beta = float(x_new[1])
+        return self._alpha, self._beta
+
+    # ------------------------------------------------------------------
+    # Reconstruct from saved state
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def from_state(
+        cls,
+        alpha: float,
+        beta: float,
+        P: np.ndarray,
+        delta_alpha: float = 1e-5,
+        delta_beta: float = 1e-4,
+        Ve: float = 1e-3,
+    ) -> "KalmanCointegrationFilter":
+        """Reconstruct a filter from previously saved state."""
+        obj = cls(delta_alpha=delta_alpha, delta_beta=delta_beta, Ve=Ve)
+        obj._alpha = alpha
+        obj._beta = beta
+        obj._P = np.array(P).reshape(2, 2)
+        return obj
+
+    # ------------------------------------------------------------------
+    # Properties
+    # ------------------------------------------------------------------
+
+    @property
+    def alpha(self) -> float:
+        return self._alpha
+
+    @property
+    def beta(self) -> float:
+        return self._beta
+
+    @property
+    def state(self) -> dict:
+        """Return full filter state for serialisation."""
+        return {
+            "alpha": self._alpha,
+            "beta": self._beta,
+            "P": self._P.tolist(),
+        }
+
+
+# ============================================================================
 # Area 4: ESTAR diagnostics
 # ============================================================================
 

@@ -1,13 +1,31 @@
 """Policy architectures for signature-based control."""
 
-__all__ = ["LinearPolicy", "DNNPolicy", "DNNStrategy"]
+__all__ = [
+    "TradingPolicy", "LinearPolicy", "DNNPolicy", "DNNStrategy", "LSTMPolicy",
+]
 
 import torch
 import torch.nn as nn
 
 
-class LinearPolicy(nn.Module):
+class TradingPolicy(nn.Module):
+    """Base class for all trainable trading policies.
+
+    Subclasses must set ``is_recurrent`` and, if recurrent, override
+    :meth:`reset` to initialise hidden state before a rollout.
+    """
+
+    is_recurrent: bool = False
+
+    def reset(self, batch_size: int, device=None):
+        """Reset internal state (e.g. LSTM hidden).  No-op for feedforward."""
+        pass
+
+
+class LinearPolicy(TradingPolicy):
     """Linear policy: v = w^T features + b."""
+
+    is_recurrent = False
 
     def __init__(self, input_dim: int) -> None:
         super().__init__()
@@ -19,11 +37,13 @@ class LinearPolicy(nn.Module):
         return self.linear(features).squeeze(-1)
 
 
-class DNNPolicy(nn.Module):
+class DNNPolicy(TradingPolicy):
     """Two-layer ReLU network: Linear(in, h) -> ReLU -> Linear(h, 1).
 
     Architecture matches Chapter 7 Section 7.5: one hidden layer, h=64.
     """
+
+    is_recurrent = False
 
     def __init__(self, in_dim: int, hidden: int = 64):
         super().__init__()
@@ -39,6 +59,69 @@ class DNNPolicy(nn.Module):
 
     def forward(self, features: torch.Tensor) -> torch.Tensor:
         return self.net(features).squeeze(-1)
+
+
+class LSTMPolicy(TradingPolicy):
+    """LSTM policy on raw spread observations.
+
+    Input at step k: (z_k, Q_k) — shape (batch, 2).
+    The LSTM processes sequentially; its hidden state carries history.
+    Output: v_k scalar trading rate.
+
+    This gives the LSTM *strictly more* information than the signature
+    policy (raw observations vs lossy mathematical compression) and
+    typically more parameters, making it a generous benchmark.
+    """
+
+    is_recurrent = True
+
+    def __init__(self, input_dim: int = 2, hidden_dim: int = 32, num_layers: int = 1):
+        super().__init__()
+        self.input_dim = input_dim
+        self.hidden_dim = hidden_dim
+        self.num_layers = num_layers
+
+        self.lstm = nn.LSTM(
+            input_dim, hidden_dim, num_layers,
+            batch_first=True, dtype=torch.float64,
+        )
+        self.head = nn.Linear(hidden_dim, 1, dtype=torch.float64)
+
+        # Init head with small weights (policy starts near zero trading)
+        nn.init.xavier_normal_(self.head.weight)
+        nn.init.zeros_(self.head.bias)
+
+        self._h = None  # (num_layers, batch, hidden_dim)
+        self._c = None
+
+    def reset(self, batch_size: int, device=None):
+        """Zero-initialise LSTM hidden state for a new rollout."""
+        if device is None:
+            device = next(self.parameters()).device
+        self._h = torch.zeros(
+            self.num_layers, batch_size, self.hidden_dim,
+            dtype=torch.float64, device=device,
+        )
+        self._c = torch.zeros(
+            self.num_layers, batch_size, self.hidden_dim,
+            dtype=torch.float64, device=device,
+        )
+
+    def forward(self, x_k: torch.Tensor) -> torch.Tensor:
+        """Single-step forward pass.
+
+        Args:
+            x_k: (batch, input_dim) — observations at one timestep.
+
+        Returns:
+            (batch,) — scalar trading rate per path.
+        """
+        # x_k: (batch, input_dim) -> (batch, 1, input_dim) for LSTM
+        out, (self._h, self._c) = self.lstm(
+            x_k.unsqueeze(1), (self._h, self._c),
+        )
+        # out: (batch, 1, hidden_dim) -> squeeze seq dim -> linear -> squeeze output dim
+        return self.head(out.squeeze(1)).squeeze(-1)
 
 
 class DNNStrategy(nn.Module):

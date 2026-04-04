@@ -18,6 +18,12 @@ from statsmodels.tsa.vector_ar.vecm import coint_johansen
 
 from .config import PairScreeningResult, ScreeningConfig
 
+# Import 2D Kalman for hedge ratio estimation
+import os as _os
+import sys as _sys
+_sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..")))
+from scripts.historical_bias_corrections import KalmanCointegrationFilter
+
 logger = logging.getLogger(__name__)
 
 
@@ -46,36 +52,33 @@ class PairScreener:
         self,
         log_a: np.ndarray,
         log_b: np.ndarray,
-    ) -> Tuple[np.ndarray, float, float]:
-        """Simple univariate Kalman filter for time-varying hedge ratio.
+    ) -> Tuple[np.ndarray, np.ndarray, float, float]:
+        """2D Kalman filter for time-varying alpha + beta hedge ratio.
 
-        State: beta_t (hedge ratio)
-        Observation: log_a_t = alpha + beta_t * log_b_t + eps_t
+        State: [alpha_t, beta_t]
+        Observation: log_a_t = alpha_t + beta_t * log_b_t + eps_t
 
         Returns:
-            (beta_series, mean_beta, std_beta).
+            (alpha_series, beta_series, mean_beta, std_beta).
         """
         n = len(log_a)
-        beta = np.empty(n)
-        # Initial state
-        beta[0] = self._ols_hedge_ratio(log_a[:100], log_b[:100]) if n >= 100 else 1.0
-        P = 1.0  # state variance
-        Q = 1e-5  # process noise
-        R = 0.01  # observation noise
+        kf = KalmanCointegrationFilter(
+            delta_alpha=1e-5, delta_beta=1e-4, Ve=1e-3,
+        )
+        init_n = min(100, n)
+        alpha_out, beta_out, _ = kf.fit_batch(log_a[:init_n], log_b[:init_n])
 
-        for t in range(1, n):
-            # Predict
-            beta_pred = beta[t - 1]
-            P_pred = P + Q
-            # Update
-            y_pred = log_a[t] - beta_pred * log_b[t]
-            S = log_b[t] ** 2 * P_pred + R
-            K = P_pred * log_b[t] / S
-            residual = log_a[t] - beta_pred * log_b[t]
-            beta[t] = beta_pred + K * residual
-            P = (1.0 - K * log_b[t]) * P_pred
+        alpha = np.zeros(n)
+        beta = np.zeros(n)
+        alpha[:init_n] = alpha_out
+        beta[:init_n] = beta_out
 
-        return beta, float(np.mean(beta)), float(np.std(beta))
+        for t in range(init_n, n):
+            kf.update(log_a[t], log_b[t])
+            alpha[t] = kf._alpha
+            beta[t] = kf._beta
+
+        return alpha, beta, float(np.mean(beta)), float(np.std(beta))
 
     def _compute_spread(
         self,
@@ -98,8 +101,8 @@ class PairScreener:
             spread = log_a - beta * log_b
             return spread, beta
         else:
-            beta_series, beta_mean, _ = self._kalman_hedge_ratio(log_a, log_b)
-            spread = log_a - beta_series * log_b
+            alpha_series, beta_series, beta_mean, _ = self._kalman_hedge_ratio(log_a, log_b)
+            spread = log_a - alpha_series - beta_series * log_b
             return spread, beta_mean
 
     # ------------------------------------------------------------------
