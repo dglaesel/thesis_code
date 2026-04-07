@@ -3,9 +3,9 @@
 #SBATCH --partition=cpu
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=4
+#SBATCH --cpus-per-task=16
 #SBATCH --mem=32G
-#SBATCH --time=06:00:00
+#SBATCH --time=16:00:00
 #SBATCH --output=results/slurm/pt_eq_%j.out
 #SBATCH --error=results/slurm/pt_eq_%j.err
 
@@ -93,7 +93,7 @@ echo "========== Step 2/10: Calibrate (2D Kalman) =========="
 T_START=$(date +%s)
 python scripts/equities_calibrate.py \
     --pair "${PAIR}" --freq "${FREQ}" \
-    --data-dir "${DATA_DIR}" --results-dir "${RESULTS_DIR}" \
+    --data-dir "${DATA_DIR}" --out-dir "${RESULTS_DIR}" \
     --is-cutoff "${IS_CUTOFF}"
 echo "[step2] done in $(( $(date +%s) - T_START ))s"
 
@@ -116,10 +116,10 @@ echo "[step3] done in $(( $(date +%s) - T_START ))s"
 echo ""
 echo "========== Step 4/10: Cointegration Battery =========="
 T_START=$(date +%s)
-python scripts/cointegration_battery.py \
-    --data-dir "${DATA_DIR}" --results-dir "${RESULTS_DIR}" \
-    --pair "${PAIR}" --freq "${FREQ}" \
-    || echo "[step4] WARNING: cointegration failed"
+python scripts/equities_screening.py \
+    --pair "${PAIR}" --data-dir "${DATA_DIR}" \
+    --out-dir "${RESULTS_DIR}/${PAIR}/${FREQ}" \
+    || echo "[step4] WARNING: cointegration/screening failed"
 echo "[step4] done in $(( $(date +%s) - T_START ))s"
 
 # ============================================================
@@ -189,9 +189,12 @@ echo ""
 echo "========== Step 9/10: Q-MAX Derivation =========="
 T_START=$(date +%s)
 python scripts/run_derive_qmax.py \
-    --asset-class equities --pair-name "${PAIR}" \
-    --data-dir "${DATA_DIR}" --results-dir "${RESULTS_DIR}" \
+    --bar-file "${DATA_DIR}/${PAIR}/${FREQ}/aligned.csv" \
+    --cal-path "${RESULTS_DIR}/${PAIR}/${FREQ}/calibrations.json" \
+    --close-a close_a --close-b close_b --time-col timestamp \
+    --tz "America/New_York" \
     --is-cutoff "${IS_CUTOFF}" \
+    --output-dir "${RESULTS_DIR}/${PAIR}" \
     || echo "[step9] WARNING: Q-MAX failed"
 echo "[step9] done in $(( $(date +%s) - T_START ))s"
 

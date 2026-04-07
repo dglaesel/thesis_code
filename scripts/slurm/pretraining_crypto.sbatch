@@ -3,9 +3,9 @@
 #SBATCH --partition=cpu
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=4
+#SBATCH --cpus-per-task=16
 #SBATCH --mem=32G
-#SBATCH --time=10:00:00
+#SBATCH --time=16:00:00
 #SBATCH --output=results/slurm/pt_crypto_%j.out
 #SBATCH --error=results/slurm/pt_crypto_%j.err
 
@@ -204,9 +204,12 @@ echo ""
 echo "========== Step 9/10: Q-MAX Derivation =========="
 T_START=$(date +%s)
 python scripts/run_derive_qmax.py \
-    --asset-class crypto --pair-name "${PAIR}" \
-    --data-dir "${DATA_DIR}" --results-dir "${RESULTS_DIR}" \
+    --bar-file "${DATA_DIR}/${PAIR}/bars_5m.csv" \
+    --cal-path "${RESULTS_DIR}/${PAIR}/calibrations.json" \
+    --close-a close_a --close-b close_b --time-col timestamp \
+    --tz UTC \
     --is-cutoff "${IS_CUTOFF}" \
+    --output-dir "${RESULTS_DIR}/${PAIR}" \
     || echo "[step9] WARNING: Q-MAX failed"
 echo "[step9] done in $(( $(date +%s) - T_START ))s"
 
