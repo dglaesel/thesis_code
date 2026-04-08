@@ -52,10 +52,17 @@ class QMaxDeriver:
 
         cal_hedge_by_date = {}
         for c in calibrations:
-            cal_hedge_by_date[c["date"]] = c.get("hedge_ratio", 1.0)
+            # Handle both petroleum/equities ("date") and crypto ("timestamp")
+            date_key = c.get("date") or str(c.get("timestamp", ""))[:10]
+            cal_hedge_by_date[date_key] = c.get("hedge_ratio", 1.0)
         cal_dates_sorted = sorted(cal_hedge_by_date.keys())
 
-        date_strs = df["date"].values
+        # Handle both "date" and "timestamp" column names
+        if "date" in df.columns:
+            date_strs = df["date"].values
+        else:
+            df["date"] = pd.to_datetime(df[cfg.time_col], utc=True).dt.date.astype(str)
+            date_strs = df["date"].values
         hedge_ratios = np.empty(len(df), dtype=np.float64)
         current_hr = cal_hedge_by_date.get(cal_dates_sorted[0], 1.0)
         cal_idx = 0
@@ -70,7 +77,7 @@ class QMaxDeriver:
         df["spread"] = lp_a - hedge_ratios * lp_b
 
         # 3. Filter to IS period
-        is_mask = df["date"] < cfg.is_cutoff
+        is_mask = df["date"].astype(str) < cfg.is_cutoff
         df_is = df[is_mask].copy()
         if len(df_is) == 0:
             raise ValueError(f"No IS data found before {cfg.is_cutoff}")

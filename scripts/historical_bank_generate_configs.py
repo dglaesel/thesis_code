@@ -58,14 +58,38 @@ def main() -> None:
         idx = gp["idx"]
         cfg = copy.deepcopy(base_config)
 
-        # Override tier2 parameters from grid point
-        cfg["tier2"]["kappa0"] = gp["kappa0"]
-        cfg["tier2"]["delta_kappa"] = gp["delta_kappa"]
-        cfg["tier2"]["gamma"] = gp["gamma"]
-        cfg["tier2"]["alpha_cir"] = gp["alpha_cir"]
-        cfg["tier2"]["theta"] = gp["theta_cir"]
-        cfg["tier2"]["xi"] = gp["xi_cir"]
-        cfg["tier2"]["V0"] = gp["theta_cir"]  # V0 = long-run variance
+        # Override parameters from grid point
+        if "tier2" in cfg:
+            # Petroleum / equities: CIR stochastic volatility
+            cfg["tier2"]["kappa0"] = gp["kappa0"]
+            cfg["tier2"]["delta_kappa"] = gp["delta_kappa"]
+            cfg["tier2"]["gamma"] = gp["gamma"]
+            cfg["tier2"]["alpha_cir"] = gp["alpha_cir"]
+            cfg["tier2"]["theta"] = gp["theta_cir"]
+            cfg["tier2"]["xi"] = gp["xi_cir"]
+            cfg["tier2"]["V0"] = gp["theta_cir"]  # V0 = long-run variance
+        elif "vol_32" in cfg:
+            # Crypto: 3/2 stochastic volatility (CIR-equivalent mapping)
+            cfg["calibration"]["kappa0_floor"] = min(gp["kappa0"], cfg["calibration"].get("kappa0_floor", 0.5))
+            cfg["calibration"]["delta_kappa"] = gp["delta_kappa"]
+            cfg["calibration"]["gamma"] = gp["gamma"]
+            cfg["vol_32"]["alpha_cir"] = gp["alpha_cir"]
+            cfg["vol_32"]["theta_cir"] = gp["theta_cir"]
+            cfg["vol_32"]["xi_cir"] = gp["xi_cir"]
+        else:
+            # Fallback: create tier2 section
+            cfg["tier2"] = {
+                "kappa0": gp["kappa0"],
+                "delta_kappa": gp["delta_kappa"],
+                "gamma": gp["gamma"],
+                "alpha_cir": gp["alpha_cir"],
+                "theta": gp["theta_cir"],
+                "xi": gp["xi_cir"],
+                "V0": gp["theta_cir"],
+            }
+
+        # Store grid point H for training script
+        cfg["H_grid_point"] = gp["H"]
 
         out_path = os.path.join(args.out_dir, f"gp_{idx:03d}.yaml")
         with open(out_path, "w", encoding="utf-8") as f:
