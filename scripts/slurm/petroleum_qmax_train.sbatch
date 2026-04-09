@@ -4,17 +4,24 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
-#SBATCH --mem=24G
-#SBATCH --time=60:00:00
+#SBATCH --mem=8G
+#SBATCH --time=24:00:00
+#SBATCH --array=0-149%75
 #SBATCH --output=results/slurm/pt_qm_%A_%a.out
 #SBATCH --error=results/slurm/pt_qm_%A_%a.err
 
 # Petroleum Q-MAX training via run_train.py (OOP).
-# adnn N=4, 2500 epochs + warm restarts, q_max=3.0, random Q0.
+# K=70 (10 days hourly), M=524288, 3000 epochs, q_max=3.0.
 # Per-grid configs in config/petroleum_qmax_configs/ (tier2 overridden per grid point).
 #
-# Usage:
-#   sbatch --export=ALL,TASKLIST=results/historical/petroleum/tasklist_qmax.txt \
+# Usage (standalone):
+#   sbatch --export=ALL,TASKLIST=config/petroleum_qmax_tasklist.txt \
+#          --array=0-149%20 scripts/slurm/petroleum_qmax_train.sbatch
+#
+# Usage (chained after precompute):
+#   JOB_PRE=$(sbatch --parsable scripts/slurm/petro_qmax_precompute.sbatch)
+#   sbatch --dependency=afterok:${JOB_PRE} \
+#          --export=ALL,TASKLIST=config/petroleum_qmax_tasklist.txt \
 #          --array=0-149%20 scripts/slurm/petroleum_qmax_train.sbatch
 
 set -euo pipefail
@@ -34,7 +41,7 @@ export PYTHONUNBUFFERED=1
 
 # --- Configuration ---
 CONFIG_DIR="config/petroleum_qmax_configs"
-TASKLIST=${TASKLIST:?ERROR: set TASKLIST}
+TASKLIST="${TASKLIST:-config/petroleum_qmax_tasklist.txt}"
 
 # Read this task's (IDX, H, SEED) from the task list
 LINE=$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "${TASKLIST}")

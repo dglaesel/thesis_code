@@ -15,7 +15,7 @@
 
 # --- Top-level ---
 T: 1.0
-K: 500
+K: 70
 alpha: 0.05
 phi: 0.005
 eta: 0.0
@@ -28,9 +28,9 @@ q_max: 3.0
 
 # --- Phase 2 training settings ---
 phase2:
-  M: 131072
+  M: 524288
   m_max: 4
-  num_epochs: 2500
+  num_epochs: 3000
   batch_size: 4096
   eval_every: 20
   eval_batch_size: 4096

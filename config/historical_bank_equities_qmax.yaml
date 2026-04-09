@@ -8,7 +8,7 @@
 
 # --- Top-level ---
 T: 1.0
-K: 500
+K: 260
 alpha: 0.05
 phi: 0.005
 eta: 0.0
@@ -17,16 +17,16 @@ v_bar: 10.0
 Q_0: 0.0
 
 # --- Q-MAX constraint ---
-# Derived from IS data: sigma_daily=0.01104, ref petroleum Q_max=3.0
-# Q_max_raw=4.72, rounded down to 4.5
-q_max: 4.5
+# Derived from IS data: sigma_daily=0.00653, ref petroleum Q_max=3.0
+# Q_max_raw=5.02, rounded down to 3.0 (conservative)
+q_max: 3.0
 random_q0: true
 
 # --- Phase 2 training settings ---
 phase2:
-  M: 131072
+  M: 262144
   m_max: 4
-  num_epochs: 2500
+  num_epochs: 3000
   batch_size: 4096
   eval_every: 20
   eval_batch_size: 4096
