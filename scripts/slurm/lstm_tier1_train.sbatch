@@ -52,9 +52,10 @@ echo " array_task=${SLURM_ARRAY_TASK_ID}"
 echo " node=$(hostname)  started=$(date)"
 echo "============================================"
 
-python scripts/phase2_train.py \
+python scripts/run_train.py \
   --config config/default.yaml \
   --level L1 \
+  --tier T1 \
   --H "${H}" \
   --seed "${SEED}" \
   --N "${N}" \

@@ -49,7 +49,7 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--H", type=float, required=True)
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--N", type=int, required=True, choices=[1, 2, 3, 4])
-    p.add_argument("--arch", type=str, required=True, choices=["alin", "adnn", "A_lin", "A_dnn"])
+    p.add_argument("--arch", type=str, required=True, choices=["alin", "adnn", "alstm", "A_lin", "A_dnn", "A_lstm"])
     p.add_argument("--integrator", type=str, default=None, choices=["euler", "milstein", "exact"])
     p.add_argument("--split-mode", type=str, default=None, choices=["index", "independent"])
     p.add_argument("--device", type=str, default="cpu", help="'cpu', 'cuda', or 'auto'")

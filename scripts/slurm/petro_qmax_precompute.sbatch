@@ -55,10 +55,19 @@ fi
 
 # Generate per-grid-point configs from base template + grid
 echo "[setup] Generating per-grid-point configs..."
+mkdir -p "${CONFIG_DIR}"
 python scripts/historical_bank_generate_configs.py \
     --grid "${GRID_JSON}" \
     --base-config config/historical_bank_qmax.yaml \
     --out-dir "${CONFIG_DIR}"
+
+# Verify all configs were generated
+N_CONFIGS=$(ls "${CONFIG_DIR}"/gp_*.yaml 2>/dev/null | wc -l)
+echo "[check] Generated ${N_CONFIGS} config files in ${CONFIG_DIR}"
+if [ "${N_CONFIGS}" -lt 50 ]; then
+    echo "ERROR: Expected 50 configs but found ${N_CONFIGS}. Aborting."
+    exit 1
+fi
 
 python3 -c "
 import iisignature

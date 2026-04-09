@@ -52,9 +52,10 @@ echo " array_task=${SLURM_ARRAY_TASK_ID}"
 echo " node=$(hostname)  started=$(date)"
 echo "============================================"
 
-python scripts/phase2_train.py \
+python scripts/run_train.py \
   --config config/default.yaml \
   --level L1 \
+  --tier T2 \
   --H "${H}" \
   --seed "${SEED}" \
   --N "${N}" \
@@ -62,7 +63,6 @@ python scripts/phase2_train.py \
   --integrator exact \
   --split-mode index \
   --run-id "${RUN_ID}" \
-  --tier T2 \
   --windows 5,20,50 \
   --feature-run-id "${FEATURE_RUN_ID}" \
   --device cpu \

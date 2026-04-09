@@ -4,7 +4,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=10
-#SBATCH --mem=48G
+#SBATCH --mem=80G
 #SBATCH --time=06:00:00
 #SBATCH --output=results/slurm/eqm_pre_%j.out
 #SBATCH --error=results/slurm/eqm_pre_%j.err
@@ -35,7 +35,7 @@ export NUMEXPR_NUM_THREADS=1
 CONFIG_DIR="config/equities_qmax_configs"
 GRID_JSON="results/equities/V_MA/15min/param_grid.json"
 WINDOWS="12,26,130"
-MAX_PARALLEL=8
+MAX_PARALLEL=4
 SEED_LIST=(0 1 2)
 LEVEL=L1
 INTEGRATOR=exact
@@ -55,10 +55,19 @@ fi
 
 # Generate per-grid-point configs from base template + grid
 echo "[setup] Generating per-grid-point configs..."
+mkdir -p "${CONFIG_DIR}"
 python scripts/historical_bank_generate_configs.py \
     --grid "${GRID_JSON}" \
     --base-config config/historical_bank_equities_qmax.yaml \
     --out-dir "${CONFIG_DIR}"
+
+# Verify all configs were generated
+N_CONFIGS=$(ls "${CONFIG_DIR}"/gp_*.yaml 2>/dev/null | wc -l)
+echo "[check] Generated ${N_CONFIGS} config files in ${CONFIG_DIR}"
+if [ "${N_CONFIGS}" -lt 50 ]; then
+    echo "ERROR: Expected 50 configs but found ${N_CONFIGS}. Aborting."
+    exit 1
+fi
 
 python3 -c "
 import iisignature
