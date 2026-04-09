@@ -4,7 +4,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=2
-#SBATCH --mem=4G
+#SBATCH --mem=8G
 #SBATCH --time=08:00:00
 #SBATCH --array=0-24%25
 #SBATCH --output=results/slurm/lstm_t1_%A_%a.out
@@ -45,7 +45,6 @@ if [ -z "$H" ] || [ -z "$SEED" ]; then
   exit 1
 fi
 
-H_TAG=$(python3 -c "print('${H}'.replace('.','p').rstrip('0').rstrip('p') if '.' in '${H}' else '${H}')")
 H_TAG=$(python3 -c "
 x = float('${H}')
 s = f'{x:.6f}'.rstrip('0').rstrip('.')
