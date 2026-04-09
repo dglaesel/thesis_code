@@ -21,3 +21,5 @@ CLAUDE.md
 data/
 results/
 *.tar.gz
+config/petroleum_qmax_configs/
+config/equities_qmax_configs/
