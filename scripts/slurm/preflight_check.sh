@@ -3,6 +3,9 @@
 # Run: bash scripts/slurm/preflight_check.sh
 set -uo pipefail
 cd "$(ws_find ${WS_NAME:-thesis})/thesis-empirical"
+module load "$(cat .compiler_module)" 2>/dev/null
+module load "$(cat .python_module)" 2>/dev/null
+source venv/bin/activate 2>/dev/null
 
 FAIL=0
 echo "============================================"
