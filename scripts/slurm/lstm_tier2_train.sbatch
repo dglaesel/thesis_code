@@ -10,12 +10,11 @@
 #SBATCH --output=results/slurm/lstm_t2_%A_%a.out
 #SBATCH --error=results/slurm/lstm_t2_%A_%a.err
 
-# LSTM benchmark for Tier 2 (ESTAR + CIR stochastic vol, L1 only).
-# Uses SAME precomputed Z paths as sig policies (run_id 20260301_141024).
-# 25 tasks: 5H x 5seeds, N=4 (LSTM ignores N but data_loader needs it).
+# LSTM benchmark for Tier 2 (ESTAR + CIR).
+# Reads SAME pool_Z_fp32.npy as sig policies (run_id 20260301_141024).
+# Standalone script — no dependency on TrainConfig/PolicyTrainer.
 #
-# Usage:
-#   sbatch scripts/slurm/lstm_tier2_train.sbatch
+# Usage: sbatch scripts/slurm/lstm_tier2_train.sbatch
 
 set -euo pipefail
 
@@ -32,41 +31,49 @@ export OPENBLAS_NUM_THREADS=1
 export NUMEXPR_NUM_THREADS=1
 
 TASKLIST="config/tier2_lstm_tasklist.txt"
-RUN_ID="20260301_141024"
 FEATURE_RUN_ID="20260301_141024"
+FEATURES_ROOT="results/phase2/features"
+RUNS_ROOT="results/phase2/runs"
 
 LINE=$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "${TASKLIST}")
 H=$(echo "$LINE" | awk '{print $1}')
 N=$(echo "$LINE" | awk '{print $2}')
 SEED=$(echo "$LINE" | awk '{print $3}')
 
-if [ -z "$H" ] || [ -z "$N" ] || [ -z "$SEED" ]; then
-  echo "ERROR: could not parse task ${SLURM_ARRAY_TASK_ID} from ${TASKLIST}"
-  echo "LINE='${LINE}'"
+if [ -z "$H" ] || [ -z "$SEED" ]; then
+  echo "ERROR: could not parse task ${SLURM_ARRAY_TASK_ID}"
   exit 1
 fi
 
+H_TAG=$(python3 -c "
+x = float('${H}')
+s = f'{x:.6f}'.rstrip('0').rstrip('.')
+print(s.replace('.','p'))
+")
+
+FEAT_DIR="${FEATURES_ROOT}/${FEATURE_RUN_ID}/tier_T2/level_L1/H_${H_TAG}/seed_${SEED}/integrator_exact"
+RUN_DIR="${RUNS_ROOT}/${FEATURE_RUN_ID}/tier_T2/level_L1/H_${H_TAG}/seed_${SEED}/integrator_exact/N_${N}/arch_alstm"
+
 echo "============================================"
-echo " lstm-t2  H=${H}  N=${N}  seed=${SEED}"
-echo " array_task=${SLURM_ARRAY_TASK_ID}"
+echo " lstm-t2  H=${H}  seed=${SEED}"
+echo " feat_dir=${FEAT_DIR}"
+echo " run_dir=${RUN_DIR}"
 echo " node=$(hostname)  started=$(date)"
 echo "============================================"
 
-python scripts/run_train.py \
-  --config config/default.yaml \
-  --level L1 \
-  --tier T2 \
+# Verify feature dir exists before training
+if [ ! -f "${FEAT_DIR}/pool_Z_fp32.npy" ]; then
+  echo "ERROR: ${FEAT_DIR}/pool_Z_fp32.npy not found"
+  exit 1
+fi
+
+python scripts/lstm_train.py \
+  --feature-dir "${FEAT_DIR}" \
+  --run-dir "${RUN_DIR}" \
   --H "${H}" \
   --seed "${SEED}" \
-  --N "${N}" \
-  --arch alstm \
-  --integrator exact \
-  --split-mode index \
-  --run-id "${RUN_ID}" \
-  --windows 5,20,50 \
-  --feature-run-id "${FEATURE_RUN_ID}" \
-  --device cpu \
-  --force \
-  --num-epochs 1500
+  --K 500 \
+  --num-epochs 1500 \
+  --force
 
 echo "[lstm-t2] H=${H} seed=${SEED} completed $(date)"
