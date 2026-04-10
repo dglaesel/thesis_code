@@ -6,8 +6,19 @@
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=16G
 #SBATCH --time=01:00:00
+#SBATCH --exclude=uc3n002
 #SBATCH --output=results/slurm/eqm_pre_rerun_%j.out
 #SBATCH --error=results/slurm/eqm_pre_rerun_%j.err
+
+# NOTE on --exclude=uc3n002:
+# The original 3904830 array job had 3 simultaneous gp_000 tasks land on
+# uc3n002 and hang at startup with CPU=0 for 2 hours, ultimately leaving the
+# feature directory with mixed-mtime files from two different runs. When the
+# auto-repair orchestrator submitted 3 fresh reruns (3906553/4/5) as separate
+# sbatch jobs to get them onto different nodes, SLURM bin-packed all three
+# back onto uc3n002 anyway because it had the most free slots. Excluding the
+# suspect node forces SLURM to pick a different allocation. If uc3n002 turns
+# out to be fine, the cost is one less node available — minimal impact.
 
 # Equities Q-MAX precompute - one-shot rerun for a SINGLE (gp_idx, seed) task.
 #
