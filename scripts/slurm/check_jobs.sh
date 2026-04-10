@@ -8,13 +8,14 @@ echo "============================================"
 echo " JOB STATUS REPORT  $(date)"
 echo "============================================"
 
-# Jobs we submitted (from log_0904)
-PETRO_PRE=3898498
-PETRO_TRAIN=3898499
-EQ_PRE=3898591
-EQ_TRAIN=3898592
-LSTM_T1=3898669
-LSTM_T2=3898670
+# Jobs we submitted (latest, from log_1004_2)
+PETRO_PRE=3898498        # still relevant: COMPLETED, kept for sanity
+PETRO_TRAIN=3898499      # still relevant: 149/150 COMPLETED
+EQ_SETUP=3904829         # NEW: equities qmax setup (configs + tasklist)
+EQ_PRE=3904830           # NEW: equities qmax precompute (ARRAY 0-149%75)
+EQ_TRAIN=3904831         # NEW: equities qmax training (ARRAY 0-149%75)
+LSTM_T1=3904834          # NEW: lstm tier1 array
+LSTM_T2=3904835          # NEW: lstm tier2 array
 
 check_precompute() {
   local name="$1"
@@ -101,7 +102,8 @@ check_array() {
 
 check_precompute "Petroleum precompute" "${PETRO_PRE}" "pqm_pre"
 check_array     "Petroleum training"   "${PETRO_TRAIN}" "pt_qm"
-check_precompute "Equities precompute"  "${EQ_PRE}" "eqm_pre"
+check_precompute "Equities setup"      "${EQ_SETUP}" "eqm_setup"
+check_array     "Equities precompute"  "${EQ_PRE}" "eqm_pre"
 check_array     "Equities training"    "${EQ_TRAIN}" "eq_qm"
 check_array     "LSTM Tier 1"          "${LSTM_T1}" "lstm_t1"
 check_array     "LSTM Tier 2"          "${LSTM_T2}" "lstm_t2"

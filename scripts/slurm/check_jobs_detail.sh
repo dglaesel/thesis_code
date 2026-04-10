@@ -8,12 +8,13 @@ mkdir -p results/slurm
 LOG=results/slurm/detailed_check.log
 exec > >(tee "${LOG}") 2>&1
 
-PETRO_PRE=3898498
-PETRO_TRAIN=3898499
-EQ_PRE=3898591
-EQ_TRAIN=3898592
-LSTM_T1=3898669
-LSTM_T2=3898670
+PETRO_PRE=3898498        # Petroleum precompute (still relevant: COMPLETED)
+PETRO_TRAIN=3898499      # Petroleum training (149/150 COMPLETED)
+EQ_SETUP=3904829         # NEW: equities setup (single-job)
+EQ_PRE=3904830           # NEW: equities precompute (ARRAY 0-149%75)
+EQ_TRAIN=3904831         # NEW: equities training (ARRAY 0-149%75)
+LSTM_T1=3904834          # NEW: lstm tier1 array
+LSTM_T2=3904835          # NEW: lstm tier2 array
 
 echo "################################################################"
 echo "# EXHAUSTIVE JOB ANALYSIS  $(date)"
@@ -164,63 +165,126 @@ for f in results/slurm/pt_qm_${PETRO_TRAIN}_*.err; do
 done
 
 # ========================================
-# SECTION 3: EQUITIES PRECOMPUTE
+# SECTION 3a: EQUITIES SETUP (single-job)
 # ========================================
 echo ""
 echo "################################################################"
-echo "# 3. EQUITIES PRECOMPUTE (${EQ_PRE})"
+echo "# 3a. EQUITIES SETUP (${EQ_SETUP})"
 echo "################################################################"
 echo ""
-echo "=== Job-level stats ==="
-grep -E "State:|Wall-clock|Memory Util|Memory Eff|CPU Util|Tasks:|Failed:|Time:|NodeName" results/slurm/eqm_pre_${EQ_PRE}.out 2>/dev/null | head -30
-
-echo ""
-echo "=== Config generation ==="
-grep -E "Generated.*configs|Loaded.*grid|Written.*configs" results/slurm/eqm_pre_${EQ_PRE}.out 2>/dev/null
-
-echo ""
-echo "=== Task progress ==="
-n_start=$(grep -c "\[precompute\].*start" results/slurm/eqm_pre_${EQ_PRE}.out 2>/dev/null)
-n_done=$(grep -c "\[precompute\].*done" results/slurm/eqm_pre_${EQ_PRE}.out 2>/dev/null)
-echo "Started: ${n_start}"
-echo "Done:    ${n_done}"
-
-echo ""
-echo "=== Finished grid points (gp_IDX seed) ==="
-grep "\[precompute\].*done" results/slurm/eqm_pre_${EQ_PRE}.out 2>/dev/null | grep -oE "gp_[0-9]+ seed=[0-9]" | sort -u > /tmp/eq_done.txt
-wc -l /tmp/eq_done.txt
-echo "First 5:"; head -5 /tmp/eq_done.txt
-echo "Last 5:"; tail -5 /tmp/eq_done.txt
-
-echo ""
-echo "=== Started but NOT finished (in-progress when killed) ==="
-grep "\[precompute\].*start" results/slurm/eqm_pre_${EQ_PRE}.out 2>/dev/null | grep -oE "gp_[0-9]+ H=[0-9.]+ seed=[0-9]" | sort -u > /tmp/eq_start.txt
-comm -23 <(sort /tmp/eq_start.txt | awk '{print $1, $3}' | sort -u) <(sort /tmp/eq_done.txt) | head -20
-
-echo ""
-echo "=== Grid points never started ==="
-echo "Check config/equities_qmax_configs/ vs gp_000..049 range"
-ls config/equities_qmax_configs/gp_*.yaml 2>/dev/null | sed 's/.*gp_//;s/.yaml//' | sort > /tmp/all_gps.txt
-grep "\[precompute\].*start" results/slurm/eqm_pre_${EQ_PRE}.out 2>/dev/null | grep -oE "gp_[0-9]+" | sort -u | sed 's/gp_//' > /tmp/started_gps.txt
-comm -23 /tmp/all_gps.txt /tmp/started_gps.txt | sed 's/^/  gp_/' | head -20
-
-echo ""
-echo "=== Errors ==="
-if [ -f "results/slurm/eqm_pre_${EQ_PRE}.err" ]; then
-  n_err=$(wc -l < "results/slurm/eqm_pre_${EQ_PRE}.err")
-  echo "err file lines: ${n_err}"
-  if [ "$n_err" -gt 0 ]; then
-    echo "Last 15:"
-    tail -15 "results/slurm/eqm_pre_${EQ_PRE}.err" | sed 's/^/  /'
-  fi
+SET_OUT="results/slurm/eqm_setup_${EQ_SETUP}.out"
+SET_ERR="results/slurm/eqm_setup_${EQ_SETUP}.err"
+echo "=== Setup .out ==="
+if [ -f "$SET_OUT" ]; then
+  cat "$SET_OUT"
+else
+  echo "  (file not found: $SET_OUT)"
 fi
+echo ""
+echo "=== Setup .err ==="
+if [ -f "$SET_ERR" ]; then
+  if [ -s "$SET_ERR" ]; then
+    cat "$SET_ERR"
+  else
+    echo "  (empty)"
+  fi
+else
+  echo "  (file not found: $SET_ERR)"
+fi
+
+# ========================================
+# SECTION 3b: EQUITIES PRECOMPUTE (ARRAY)
+# ========================================
+echo ""
+echo "################################################################"
+echo "# 3b. EQUITIES PRECOMPUTE (${EQ_PRE}, ARRAY)"
+echo "################################################################"
+echo ""
+total=$(ls results/slurm/eqm_pre_${EQ_PRE}_*.out 2>/dev/null | wc -l)
+echo "Total array .out files: ${total} (expected 150)"
+
+echo ""
+echo "=== State distribution ==="
+for f in results/slurm/eqm_pre_${EQ_PRE}_*.out; do
+  [ -f "$f" ] || continue
+  grep -oE "State: [A-Z_]+" "$f" 2>/dev/null | head -1
+done | sort | uniq -c
+
+echo ""
+echo "=== Failed/OOM/Timeout task IDs ==="
+for f in results/slurm/eqm_pre_${EQ_PRE}_*.out; do
+  [ -f "$f" ] || continue
+  state=$(grep -oE "State: [A-Z_]+" "$f" | head -1 | sed 's/State: //')
+  case "$state" in
+    FAILED|OUT_OF_MEMORY|TIMEOUT)
+      tid=$(basename "$f" .out | sed "s/eqm_pre_${EQ_PRE}_//")
+      gp=$(grep "eqm-pre" "$f" | head -1 | grep -oE "gp_[0-9]+")
+      seed=$(grep "eqm-pre" "$f" | head -1 | grep -oE "seed=[0-9]")
+      mem=$(grep "Memory Utilized" "$f" | head -1 | awk '{print $3, $4}')
+      memeff=$(grep "Memory Efficiency" "$f" | head -1 | awk '{print $3}')
+      wall=$(grep "Wall-clock" "$f" | head -1 | awk '{print $NF}')
+      echo "  task=${tid} ${gp} ${seed} state=${state} mem=${mem} memeff=${memeff} wall=${wall}"
+      ;;
+  esac
+done | head -30
+
+echo ""
+echo "=== First failing task .err (full) ==="
+for f in results/slurm/eqm_pre_${EQ_PRE}_*.out; do
+  [ -f "$f" ] || continue
+  state=$(grep -oE "State: [A-Z_]+" "$f" | head -1 | sed 's/State: //')
+  case "$state" in
+    FAILED|OUT_OF_MEMORY|TIMEOUT)
+      tid=$(basename "$f" .out | sed "s/eqm_pre_${EQ_PRE}_//")
+      err="results/slurm/eqm_pre_${EQ_PRE}_${tid}.err"
+      echo "--- task ${tid} (state=${state}) ---"
+      echo "  .out tail:"
+      tail -20 "$f" | sed 's/^/    /'
+      if [ -s "$err" ]; then
+        echo "  .err tail:"
+        tail -20 "$err" | sed 's/^/    /'
+      else
+        echo "  .err is empty"
+      fi
+      break
+      ;;
+  esac
+done
+
+echo ""
+echo "=== First COMPLETED task summary ==="
+for f in results/slurm/eqm_pre_${EQ_PRE}_*.out; do
+  [ -f "$f" ] || continue
+  if grep -q "State: COMPLETED" "$f" 2>/dev/null; then
+    tid=$(basename "$f" .out | sed "s/eqm_pre_${EQ_PRE}_//")
+    echo "--- task ${tid} ---"
+    grep -E "Memory Util|Memory Eff|Wall-clock|CPU Util|CPU Eff" "$f" | sed 's/^/  /'
+    break
+  fi
+done
+
+echo ""
+echo "=== Walltime distribution (completed only) ==="
+for f in results/slurm/eqm_pre_${EQ_PRE}_*.out; do
+  [ -f "$f" ] || continue
+  if grep -q "State: COMPLETED" "$f" 2>/dev/null; then
+    grep "Wall-clock" "$f" | head -1 | awk '{print $NF}'
+  fi
+done | sort | uniq -c | head -15
+
+echo ""
+echo "=== Memory peak (any state) ==="
+for f in results/slurm/eqm_pre_${EQ_PRE}_*.out; do
+  [ -f "$f" ] || continue
+  grep "Memory Utilized" "$f" | head -1 | awk '{print $3, $4}'
+done | sort | uniq -c | sort -rn | head -15
 
 # ========================================
 # SECTION 4: EQUITIES TRAINING (if exists)
 # ========================================
 echo ""
 echo "################################################################"
-echo "# 4. EQUITIES TRAINING (${EQ_TRAIN})"
+echo "# 4. EQUITIES TRAINING (${EQ_TRAIN}, ARRAY)"
 echo "################################################################"
 total=$(ls results/slurm/eq_qm_${EQ_TRAIN}_*.out 2>/dev/null | wc -l)
 echo "Total .out files: ${total} (0 = never started due to DependencyNeverSatisfied)"

@@ -41,7 +41,12 @@ export PYTHONUNBUFFERED=1
 
 # --- Configuration ---
 CONFIG_DIR="config/equities_qmax_configs"
-TASKLIST="${TASKLIST:-config/equities_qmax_tasklist.txt}"
+# Default tasklist must match the file written by equities_qmax_setup.sbatch
+TASKLIST="${TASKLIST:-config/equities_qmax_precompute_tasklist.txt}"
+if [ ! -f "${TASKLIST}" ]; then
+    echo "ERROR: ${TASKLIST} not found. Run equities_qmax_setup.sbatch first."
+    exit 1
+fi
 
 # Read this task's (IDX, H, SEED) from the task list
 LINE=$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "${TASKLIST}")
