@@ -4,8 +4,8 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=2
-#SBATCH --mem=8G
-#SBATCH --time=24:00:00
+#SBATCH --mem=16G
+#SBATCH --time=48:00:00
 #SBATCH --array=0-24%25
 #SBATCH --output=results/slurm/lstm_t2_%A_%a.out
 #SBATCH --error=results/slurm/lstm_t2_%A_%a.err

@@ -140,8 +140,11 @@ def main():
     best_val_j = -float("inf")
     best_state = None
     log_rows = []
+    import gc
 
     for restart in range(args.warm_restarts):
+        # Clean up any leftover state from previous restart
+        gc.collect()
         restart_seed = args.seed + restart * 1000
         torch.manual_seed(restart_seed)
 

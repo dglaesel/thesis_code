@@ -5,7 +5,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=10
 #SBATCH --mem=80G
-#SBATCH --time=06:00:00
+#SBATCH --time=12:00:00
 #SBATCH --output=results/slurm/eqm_pre_%j.out
 #SBATCH --error=results/slurm/eqm_pre_%j.err
 
