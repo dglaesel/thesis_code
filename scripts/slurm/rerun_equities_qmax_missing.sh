@@ -1,30 +1,33 @@
 #!/bin/bash
-# Detect missing equities Q-MAX precompute tasks and resubmit ONLY those, then
-# chain the training job behind ALL of the rerun jobs.
+# Detect missing equities Q-MAX precompute tasks by inspecting SLURM job states
+# from a previous precompute submission, then resubmit ONLY the failed tasks
+# as separate parallel one-shot jobs and chain the training behind them.
 #
-# Strategy: each missing (gp_idx, seed) task is submitted as a SEPARATE one-shot
-# sbatch job. This is intentional:
-#   - Each job is its own SLURM allocation, so the scheduler will (almost
-#     certainly) place each one on a different node. The original 3904830
-#     failure was 3 simultaneous tasks landing on uc3n002 with CPU=0 for 2h.
-#     Separate allocations eliminate same-node startup contention by design.
-#   - The N rerun jobs run in parallel, so total wall is ~18 min instead of
-#     N * 18 min (which is what an --array=...%1 serial rerun would give).
-#   - The training is chained with --dependency=afterok:JOB1:JOB2:...:JOBN, so
-#     it starts only after every rerun job has finished successfully (same
-#     guarantee as the original launcher's --dependency=afterok against the
-#     array job).
+# Why SLURM state instead of a filesystem scan:
+#   The feature directory results/equities/V_MA/features/ may contain STALE
+#   pool_Z_fp32.npy files from earlier failed attempts (e.g. 3889858, 3898591).
+#   A filesystem-only scan incorrectly reports those tasks as "done" because
+#   the file exists, even though the latest run actually timed out for them.
+#   SLURM job state is the source of truth: if a task in the latest run has
+#   State != COMPLETED, it didn't finish, regardless of what's on disk.
 #
-# Detection: scan results/equities/V_MA/features/ for completed (gp_idx, seed)
-# tuples (presence of pool_Z_fp32.npy under any H_* subdir). Anything in the
-# original tasklist that has no corresponding feature file is missing.
+# Why one job per task instead of an array:
+#   Each missing task is submitted as its OWN sbatch (not an array element).
+#   This makes SLURM allocate each one independently, so they almost always
+#   land on DIFFERENT nodes. The original 3904830 failure was 3 tasks landing
+#   on uc3n002 simultaneously and all hanging at startup with CPU=0 for 2h.
+#   Separate allocations eliminate that pattern by design, AND let the rerun
+#   tasks run in parallel (~18 min total instead of N x 18 min serial).
 #
 # Usage:
-#   bash scripts/slurm/rerun_equities_qmax_missing.sh
+#   bash scripts/slurm/rerun_equities_qmax_missing.sh           # auto-detect latest job
+#   bash scripts/slurm/rerun_equities_qmax_missing.sh 3904830   # explicit JOBID
 #
-# Run this AFTER the main precompute (3904830) has finished and you've seen
-# that some tasks failed. The launcher prints the missing-task list before
-# submitting so you can verify it matches what check_jobs_detail.sh reported.
+# Run this AFTER the main precompute (e.g. 3904830) has finished and you've
+# seen that some tasks failed. The launcher prints the missing-task list
+# BEFORE submitting anything so you can verify it matches what
+# check_jobs_detail.sh reported. No sbatch calls happen until after that
+# print, so Ctrl-C is safe up to that point.
 
 set -euo pipefail
 
@@ -32,73 +35,99 @@ WS_NAME=${WS_NAME:-thesis}
 PROJECT_DIR="$(ws_find ${WS_NAME})/thesis-empirical"
 cd "${PROJECT_DIR}"
 
-FEATURE_ROOT="results/equities/V_MA/features"
 TASKLIST_FULL="config/equities_qmax_precompute_tasklist.txt"
 
 if [ ! -f "${TASKLIST_FULL}" ]; then
     echo "ERROR: ${TASKLIST_FULL} not found."
-    echo "Run scripts/slurm/equities_qmax_setup.sbatch first to generate"
-    echo "the original tasklist and per-grid-point configs."
+    echo "Run scripts/slurm/equities_qmax_setup.sbatch first."
     exit 1
 fi
 
-if [ ! -d "${FEATURE_ROOT}" ]; then
-    echo "ERROR: feature directory ${FEATURE_ROOT} not found."
-    exit 1
+# Determine which precompute job to scan. If no arg given, auto-detect the
+# highest-numbered eqm_pre_*.out (excluding our own _rerun_ outputs).
+JOBID="${1:-}"
+if [ -z "$JOBID" ]; then
+    JOBID=$(ls results/slurm/eqm_pre_*.out 2>/dev/null \
+        | grep -v rerun \
+        | sed 's|.*eqm_pre_||' \
+        | awk -F_ '{print $1}' \
+        | sort -un \
+        | tail -1)
+    if [ -z "$JOBID" ]; then
+        echo "ERROR: no eqm_pre_*.out files found in results/slurm/"
+        echo "Provide a JOBID explicitly:"
+        echo "  bash scripts/slurm/rerun_equities_qmax_missing.sh <JOBID>"
+        exit 1
+    fi
+    echo "Auto-detected latest equities precompute job: ${JOBID}"
 fi
 
 echo "============================================"
 echo " Equities Q-MAX rerun launcher  $(date)"
+echo " Source job: ${JOBID}"
 echo "============================================"
 echo ""
-echo "Scanning ${FEATURE_ROOT} for completed (gp_idx, seed) tasks..."
 
-# Build the list of missing (idx, h, seed) tuples by walking the original
-# tasklist and checking the filesystem.
+# Sanity: verify there are .out files for this job
+N_OUT=$(ls results/slurm/eqm_pre_${JOBID}_*.out 2>/dev/null | wc -l)
+if [ "$N_OUT" -eq 0 ]; then
+    echo "ERROR: no results/slurm/eqm_pre_${JOBID}_*.out files found."
+    exit 1
+fi
+echo "Found ${N_OUT} .out files from job ${JOBID}"
+echo ""
+
+# Walk the .out files and collect any task that didn't reach State: COMPLETED.
+# Use a "|"-delimited entry per missing task: "<tasklist_line>|<array_tid>|<state>"
+# so we keep the array task ID and state for the verification print without
+# losing the (idx, h, seed) values from the tasklist row.
 MISSING=()
-N_TOTAL=0
-while IFS= read -r line; do
-    [ -z "$line" ] && continue
-    idx=$(echo "$line" | awk '{print $1}')
-    h=$(echo "$line" | awk '{print $2}')
-    seed=$(echo "$line" | awk '{print $3}')
-    N_TOTAL=$(( N_TOTAL + 1 ))
-
-    # A successful task writes pool_Z_fp32.npy under
-    # ${FEATURE_ROOT}/eq_vma_qm_gp${idx}/tier_T2/level_L1/H_*/seed_${seed}/integrator_exact/
-    # We glob across H_* because the H tag in the path encodes the float, but
-    # the (idx, seed) pair is what uniquely identifies the task.
-    if ls "${FEATURE_ROOT}/eq_vma_qm_gp${idx}/tier_T2/level_L1/H_"*"/seed_${seed}/integrator_exact/pool_Z_fp32.npy" >/dev/null 2>&1; then
+N_COMPLETED=0
+for f in results/slurm/eqm_pre_${JOBID}_*.out; do
+    [ -f "$f" ] || continue
+    state=$(grep -oE "State: [A-Z_]+" "$f" | head -1 | sed 's/State: //')
+    if [ "$state" = "COMPLETED" ]; then
+        N_COMPLETED=$(( N_COMPLETED + 1 ))
         continue
     fi
-    MISSING+=("${idx} ${h} ${seed}")
-done < "${TASKLIST_FULL}"
+    # Non-COMPLETED state (FAILED, TIMEOUT, OUT_OF_MEMORY, or empty/unknown)
+    tid=$(basename "$f" .out | sed "s/eqm_pre_${JOBID}_//")
+    line=$(sed -n "$((tid + 1))p" "${TASKLIST_FULL}")
+    if [ -z "$line" ]; then
+        echo "WARNING: array task ${tid} has no corresponding tasklist row, skipping"
+        continue
+    fi
+    MISSING+=("${line}|${tid}|${state:-UNKNOWN}")
+done
 
 N_MISSING=${#MISSING[@]}
-echo ""
-echo "Total tasks in original tasklist: ${N_TOTAL}"
-echo "Already completed:                $(( N_TOTAL - N_MISSING ))"
-echo "Missing (need rerun):             ${N_MISSING}"
+echo "Tasks COMPLETED: ${N_COMPLETED}"
+echo "Tasks to rerun:  ${N_MISSING}"
 echo ""
 
 if [ "${N_MISSING}" -eq 0 ]; then
-    echo "All precompute tasks already on disk."
+    echo "All tasks in job ${JOBID} completed successfully."
     echo "Submitting training job directly (no precompute dependency needed)..."
     echo ""
     JOB_TRAIN=$(sbatch --parsable scripts/slurm/equities_qmax_train.sbatch)
     echo "Training submitted: ${JOB_TRAIN}"
     echo ""
-    echo "Reminder: the dead 3904831 (DependencyNeverSatisfied from the previous"
-    echo "chain) is harmless but you can scancel it to keep the queue clean:"
-    echo "  scancel 3904831"
-    echo ""
+    echo "Reminder: scancel any leftover DependencyNeverSatisfied jobs:"
+    echo "  squeue -u \$USER  # to identify them"
     echo "Monitor: squeue -u \$USER"
     exit 0
 fi
 
-echo "Missing tasks:"
-for row in "${MISSING[@]}"; do
-    echo "  ${row}"
+echo "Missing tasks (from job ${JOBID}):"
+printf "  %-10s  %-10s  %-6s  %-15s  %s\n" "array_task" "idx" "seed" "state" "H"
+for entry in "${MISSING[@]}"; do
+    line=$(echo "$entry" | awk -F'|' '{print $1}')
+    tid=$(echo "$entry" | awk -F'|' '{print $2}')
+    state=$(echo "$entry" | awk -F'|' '{print $3}')
+    idx=$(echo "$line" | awk '{print $1}')
+    h=$(echo "$line" | awk '{print $2}')
+    seed=$(echo "$line" | awk '{print $3}')
+    printf "  %-10s  gp_%-7s  %-6s  %-15s  %s\n" "$tid" "$idx" "$seed" "$state" "$h"
 done
 echo ""
 
@@ -107,10 +136,11 @@ echo ""
 # --job-name values make squeue output readable (eqr-gp000-s0, eqr-gp000-s1, ...).
 JOB_IDS=()
 echo "Submitting ${N_MISSING} parallel rerun jobs..."
-for row in "${MISSING[@]}"; do
-    idx=$(echo "$row" | awk '{print $1}')
-    h=$(echo "$row" | awk '{print $2}')
-    seed=$(echo "$row" | awk '{print $3}')
+for entry in "${MISSING[@]}"; do
+    line=$(echo "$entry" | awk -F'|' '{print $1}')
+    idx=$(echo "$line" | awk '{print $1}')
+    h=$(echo "$line" | awk '{print $2}')
+    seed=$(echo "$line" | awk '{print $3}')
     job_id=$(sbatch --parsable \
         --job-name="eqr-gp${idx}-s${seed}" \
         --export=ALL,IDX="${idx}",H="${h}",SEED="${seed}" \
