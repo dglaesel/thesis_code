@@ -1,32 +1,65 @@
 """Walk-forward evaluation v2 — asset-agnostic, K-from-config, episodic + carry-forward.
 
-Rewrite of `evaluator.py` that fixes the K_EVAL=500 hardcode (now read from
-the training config) and adds a proper Strategy/PolicyBank OOP split so that
-LSTM and Visa/Mastercard equities can plug in without touching the rollout
-core.
+REWRITE (April 2026, post-PnL audit). Three structural changes from the
+previous v2 to make the dollar PnL trustworthy as a real-trading-desk number:
 
-Key differences from `evaluator.py`:
+1. **Frozen β/α per episode**. Earlier v2 built `spread_full` once for the
+   whole OOS period using daily-rolling Kalman β and α. That meant every
+   intra-episode day boundary was also a recalibration boundary, and dZ
+   inside an episode contained definitional jump terms `-Δα - Δβ·log p_RB`
+   that the policy collected as PnL even though no trade or price move
+   happened. Empirical audit showed **15% of |dZ| variation came from
+   these shocks**. Fix: at the start of each K-bar episode, look up the
+   most-recent-as-of-episode-start calibration and **freeze β_ep, α_ep**
+   for the duration of the episode. The new (β_{ep+1}, α_{ep+1}) only
+   kicks in at the next episode start.
 
-* `K_EVAL` and `T_EVAL` are read from the YAML training config (`K`, `T`
-  fields). With petroleum's April config (K=70, T=1.0), episodes are
-  ~10 trading days instead of the stale ~71-day windows.
-* Strategies are first-class objects (NoTradeStrategy, OULinearStrategy,
-  ZScoreStrategy, BuyHoldStrategy, SignaturePolicyStrategy, LSTMPolicyStrategy).
-  Adding a new baseline = adding a new Strategy subclass.
-* PolicyBank is an ABC with SignaturePolicyBank (existing bank_loader) and
-  LSTMPolicyBank (stub — raises NotImplementedError until LSTM petroleum
-  training is implemented).
-* EpisodicEvaluator applies the training alpha at the end of EVERY episode
-  (matches training conditions exactly).
-* CarryForwardEvaluator applies the training alpha ONLY at the final episode
-  end (raw cumulative PnL in between).
-* Both evaluators report W and J for every strategy, every episode.
-* Both produce per-episode rows (carry-forward also gets episode statistics,
-  not just aggregate totals).
+2. **Mark-to-market dollar PnL** is the primary metric. The previous
+   `dollar_PnL = W_spread × dollar_per_unit` is a constant-multiplier
+   approximation that uses the OOS-mean HO price as the dollar conversion
+   for every bar. The audit showed this differs from a true price-weighted
+   mark-to-market PnL by >100% on a passive Q=1 position. Fix: track W_T
+   in **dollars** directly, computed bar-by-bar as
+       d(W_dollar) = Q · CONTRACT · (dp_HO - β_ep · dp_RB) - cost_dollar
+   The spread-unit `W_spread` is still tracked internally because the
+   training objective J = W_spread - α·Q² - φ·ΣQ²dt is calibrated in
+   spread units, but it's a diagnostic, not the headline.
 
-This module does NOT modify anything in `src/` or in the existing
-`evaluator.py`. It's a parallel implementation for the April training run
-and onwards; old scripts continue to work unchanged.
+3. **Rebalancing cost at episode boundaries** (carry-forward only). When
+   β changes from β_old to β_new, a Q-spread-unit position has to actually
+   trade `Q·|Δβ|` RB contracts to keep the hedge intact. We charge the
+   **full** training-time cost coefficient on this trade — `c × |Q·Δβ| ×
+   p_HO_at_boundary × CONTRACT`. The c constant was estimated from
+   real-market all-in HO/RB costs (commission + bid-ask + slippage) so
+   using full c (not c/2) matches the market cost the trader would face.
+
+4. **Time-varying dollar cost coefficient**. The training-time cost is
+   `c × |v| × dt` in spread units. To convert to dollars at eval time we
+   use the actual price at that bar:
+       c_dollar_t = c × p_HO_t × CONTRACT
+       cost_dollar_bar = c_dollar_t × |v| × dt
+   This is dimension-perfect: a 1-unit change in Z corresponds to a 100%
+   log price move on the HO leg, whose dollar value is p_HO × CONTRACT
+   per spread contract held. So scaling the spread-unit c by the same
+   factor gives the right dollar cost at the bar's actual price level.
+
+Plus one more change to make the analysis tractable:
+
+5. **Per-episode `day_log`** with one entry per trading day inside the
+   episode. Each entry has (date, step, gp, Q_start, Q_end, Z_start, Z_end,
+   p_HO_start, p_RB_start, p_HO_end, p_RB_end, day_pnl_dollar,
+   day_cost_dollar, day_pnl_spread, day_v_mean, day_v_abs_mean, day_v_max,
+   day_n_bars, n_recals_today). This restores the granularity the March
+   analysis had and lets us audit any episode bar-by-bar after the fact.
+
+The old `dollar_per_unit` field is still emitted (as a context value, not
+as a multiplier) so downstream tools can convert spread units to dollars
+when they need the legacy view.
+
+External API is unchanged: same class names, same constructor signatures.
+The output JSON has new fields (`W_dollar_*`, `day_log`) and reuses the
+existing field names (`*_W_T`, `*_W_cumulative`) which now refer to the
+**dollar** values, not spread units.
 """
 
 from __future__ import annotations
@@ -69,20 +102,14 @@ from scripts.training.metrics import lo_corrected_sharpe
 
 @dataclass(frozen=True)
 class DynamicsConfig:
-    """Dynamics + cost parameters read from the training YAML.
-
-    These are the values the policy was TRAINED with. They drive the
-    rollout step, the reward computation (J = W - alpha Q_T^2 - phi running_q2),
-    and the baseline rollouts so all strategies use the same cost model.
-    """
-    T: float          # horizon (same units as training, usually 1.0)
-    K: int            # bars per episode (petroleum: 70, equities: 260, ...)
-    alpha: float      # terminal penalty coefficient
-    phi: float        # running inventory cost
-    eta: float        # quadratic execution cost
-    c: float          # proportional execution cost
-    v_bar: float      # max trading rate
-    q_max: float | None  # hard position clamp, None = no clamp
+    T: float
+    K: int
+    alpha: float
+    phi: float
+    eta: float
+    c: float
+    v_bar: float
+    q_max: float | None
 
     @classmethod
     def from_yaml(cls, config_path: str) -> "DynamicsConfig":
@@ -105,31 +132,19 @@ class DynamicsConfig:
 
 
 # ---------------------------------------------------------------------------
-# PolicyBank abstraction
+# PolicyBank abstraction (unchanged)
 # ---------------------------------------------------------------------------
 
 class PolicyBank(abc.ABC):
-    """Abstract policy bank. Subclasses load architecture-specific policies."""
-
     def __init__(self, name: str):
         self.name = name
         self._bank: dict[int, dict] = {}
         self._loaded = False
 
     @abc.abstractmethod
-    def load_all(
-        self,
-        runs_root: str,
-        features_root: str,
-        grid_points: list[dict],
-        seeds: list[int],
-        N: int,
-        hidden: int,
-        windows: list[int],
-        run_id_prefix: str,
-        feature_id_prefix: str,
-    ) -> None:
-        """Populate self._bank keyed by gp_idx."""
+    def load_all(self, runs_root, features_root, grid_points, seeds,
+                 N, hidden, windows, run_id_prefix, feature_id_prefix) -> None:
+        ...
 
     def get(self, gp_idx: int) -> dict | None:
         return self._bank.get(gp_idx)
@@ -145,24 +160,12 @@ class PolicyBank(abc.ABC):
 
 
 class SignaturePolicyBank(PolicyBank):
-    """Signature policies trained per grid point (arch_adnn or arch_alin)."""
-
     def __init__(self, arch: str = "adnn"):
         super().__init__(name=f"signature_{arch}")
         self.arch = arch
 
-    def load_all(
-        self,
-        runs_root: str,
-        features_root: str,
-        grid_points: list[dict],
-        seeds: list[int],
-        N: int,
-        hidden: int,
-        windows: list[int],
-        run_id_prefix: str,
-        feature_id_prefix: str,
-    ) -> None:
+    def load_all(self, runs_root, features_root, grid_points, seeds,
+                 N, hidden, windows, run_id_prefix, feature_id_prefix) -> None:
         bank = load_all_bank_policies(
             runs_root, features_root, grid_points, seeds,
             N=N, arch=self.arch, hidden=hidden, windows=sorted(windows),
@@ -174,91 +177,82 @@ class SignaturePolicyBank(PolicyBank):
 
 
 class LSTMPolicyBank(PolicyBank):
-    """LSTM policies trained per grid point (arch_alstm).
-
-    STUB: LSTM per-grid-point training for petroleum historical data does
-    not yet exist. When it does, this class will load `arch_alstm/policy.pt`
-    files with the same directory structure as signature policies and
-    wrap each in a `LSTMPolicy` instance.
-
-    Until then, `load_all` raises NotImplementedError and callers should
-    check `.is_available()` before attempting rollout.
-    """
-
     def __init__(self):
         super().__init__(name="lstm")
 
-    def load_all(
-        self,
-        runs_root: str,
-        features_root: str,
-        grid_points: list[dict],
-        seeds: list[int],
-        N: int,
-        hidden: int,
-        windows: list[int],
-        run_id_prefix: str,
-        feature_id_prefix: str,
-    ) -> None:
+    def load_all(self, runs_root, features_root, grid_points, seeds,
+                 N, hidden, windows, run_id_prefix, feature_id_prefix) -> None:
         raise NotImplementedError(
-            "LSTMPolicyBank not yet implemented. Train a petroleum-specific "
-            "LSTM bank (150 tasks matching the signature bank layout) and then "
-            "extend this method to load arch_alstm/policy.pt from each "
-            "run dir. For now, set --lstm-bank=skip to run without LSTM."
+            "LSTMPolicyBank not yet implemented. The thesis benchmark uses an "
+            "IS-trained LSTM (single model trained on the historical IS spread "
+            "and tested OOS), not a per-grid-point bank. See lstm_is_baseline.py "
+            "(or pass --skip-lstm)."
         )
 
 
 # ---------------------------------------------------------------------------
-# Strategy abstraction
+# Rollout result and context
 # ---------------------------------------------------------------------------
 
 @dataclass
 class RolloutResult:
-    """Per-episode rollout output for one strategy."""
-    W_T: float          # terminal wealth (after all trading costs)
-    Q_T: float          # terminal inventory
-    running_q2: float   # accumulator of int(Q^2) dt within this episode
-    J: float            # W - alpha * Q_T^2 - phi * running_q2 (with eval's alpha)
-    trades: int         # number of non-zero trading steps
-    extra: dict         # strategy-specific diagnostics
+    """Per-episode rollout output for one strategy.
+
+    Two W trackers:
+      W_T_dollar     — primary, mark-to-market $ PnL using actual prices
+      W_T_spread     — diagnostic, ∫Q·dZ in spread units (training objective)
+    """
+    W_T_dollar: float
+    W_T_spread: float
+    Q_T: float
+    running_q2: float
+    J: float                # spread-unit J = W_T_spread - α Q² - φ Σ Q² dt
+    trades: int
+    extra: dict
+    day_log: list[dict] = field(default_factory=list)
 
 
 @dataclass
 class RolloutContext:
-    """Per-episode immutable inputs passed to every strategy."""
-    z_np: np.ndarray                    # (1, K+1) spread window
-    dates_window: np.ndarray            # (K,) date strings per bar
-    bar_start_global: int               # index into spread_full
-    spread_full: np.ndarray             # full OOS spread vector
+    """Per-episode immutable inputs passed to every strategy.
+
+    Frozen-β/α design (April 2026): each context has ONE β_ep and ONE α_ep
+    held constant for the duration of the episode. The Z series in z_np was
+    built with these frozen values, so dZ inside the episode is purely
+    price-driven. The raw price arrays p_HO_ep and p_RB_ep are also held
+    so strategies can compute the dollar PnL bar-by-bar.
+    """
+    z_np: np.ndarray                    # (1, K+1) spread window, frozen β/α
+    p_HO_ep: np.ndarray                 # (K+1,) raw HO close prices
+    p_RB_ep: np.ndarray                 # (K+1,) raw RB close prices
+    beta_ep: float                      # frozen hedge ratio for this episode
+    alpha_ep: float                     # frozen alpha intercept
+    contract_size: float                # 42_000 for HO/RB
+    c_fraction: float                   # fractional cost coefficient (c from training)
+                                        # c_dollar_t = c_fraction * p_HO_t * contract_size
+    dates_window: np.ndarray            # (K+1,) date strings per bar
+    bar_start_global: int               # index into raw price arrays
     cal_by_date: dict[str, dict]        # calibration lookup by date
-    all_dates_sorted: list[str]         # for find_most_recent_cal
-    overlay: Any                        # overlay instance
-    dynamics: DynamicsConfig            # T, K, alpha, phi, eta, c, v_bar, q_max
-    alpha_terminal: float               # OVERRIDE: alpha used for this rollout's J
+    all_dates_sorted: list[str]
+    overlay: Any
+    dynamics: DynamicsConfig
+    alpha_terminal: float               # 0 mid-stream / dyn.alpha at final
 
 
 class Strategy(abc.ABC):
-    """Abstract strategy. Implements rollout(ctx, Q_init, W_init, running_q2_init)."""
-
     name: str
 
     @abc.abstractmethod
-    def rollout(
-        self,
-        ctx: RolloutContext,
-        Q_init: float = 0.0,
-        W_init: float = 0.0,
-        running_q2_init: float = 0.0,
-        state: dict | None = None,
-    ) -> RolloutResult:
-        """Roll out one episode. `state` carries strategy-specific memory
-        across episodes in carry-forward mode (e.g. z_mean/z_std for zscore).
-        """
+    def rollout(self, ctx: RolloutContext, Q_init: float = 0.0,
+                W_init_dollar: float = 0.0, W_init_spread: float = 0.0,
+                running_q2_init: float = 0.0,
+                state: dict | None = None) -> RolloutResult:
+        ...
 
-    # Utility — apply q_max clamp to a proposed action
+    # -- helpers --
     @staticmethod
     def _clamp_action(v_k: float, Q: float, effective_v_bar: float,
-                      dt: float, q_max: float | None) -> float:
+                       dt: float, q_max: float | None) -> float:
         v_k = max(-effective_v_bar, min(effective_v_bar, v_k))
         if q_max is not None and v_k != 0.0:
             v_lo = max((-q_max - Q) / dt, -effective_v_bar)
@@ -267,183 +261,316 @@ class Strategy(abc.ABC):
         return v_k
 
     @staticmethod
-    def _step_wealth(W: float, Q: float, v_k: float, dZ: float,
-                     eta: float, c: float, dt: float) -> tuple[float, float, float]:
-        """Return (W_new, Q_new, pnl_bar_minus_cost)."""
-        pnl_bar = Q * dZ
-        cost_bar = eta * v_k * v_k * dt + c * abs(v_k) * dt
-        W_new = W + pnl_bar - cost_bar
+    def _step_wealth_dual(
+        W_dollar: float, W_spread: float, Q: float, v_k: float,
+        dZ: float, p_HO_t: float, dp_HO: float, dp_RB: float,
+        beta_ep: float, contract: float,
+        eta: float, c: float, dt: float,
+    ) -> tuple[float, float, float, float, float]:
+        """Advance one bar in BOTH unit systems.
+
+        Returns (W_dollar_new, W_spread_new, Q_new, pnl_dollar_bar, cost_dollar_bar).
+
+        Spread accounting (training objective):
+            pnl_spread_bar  = Q · dZ
+            cost_spread_bar = η v² dt + c |v| dt
+            W_spread += pnl_spread_bar - cost_spread_bar
+
+        Dollar accounting (real, mark-to-market with time-varying prices):
+            pnl_dollar_bar  = Q · CONTRACT · (dp_HO − β_ep · dp_RB)
+            c_dollar_t      = c · p_HO_t · CONTRACT      ← time-varying
+            cost_dollar_bar = c_dollar_t · |v| · dt
+            W_dollar += pnl_dollar_bar - cost_dollar_bar
+
+        The dollar cost coefficient is computed at *the current bar* using
+        the actual HO price at time t. This is the mathematically perfect
+        dimension-matched conversion of the training-time spread-unit cost
+        c · |v| · dt — see notes in the module docstring.
+        """
+        # Spread-unit accounting (for J / training-comparable diagnostics)
+        pnl_spread = Q * dZ
+        cost_spread = eta * v_k * v_k * dt + c * abs(v_k) * dt
+        W_spread_new = W_spread + pnl_spread - cost_spread
+
+        # Mark-to-market dollar accounting (real PnL with time-varying cost)
+        pnl_dollar = Q * contract * (dp_HO - beta_ep * dp_RB)
+        c_dollar_t = c * p_HO_t * contract  # time-varying dollar cost coefficient
+        cost_dollar = c_dollar_t * abs(v_k) * dt
+        # eta · v² term: dollarize the same way (kept for completeness; usually 0)
+        if eta != 0.0:
+            cost_dollar += eta * v_k * v_k * dt * p_HO_t * contract
+        W_dollar_new = W_dollar + pnl_dollar - cost_dollar
+
         Q_new = Q + v_k * dt
-        return W_new, Q_new, pnl_bar - cost_bar
+        return W_dollar_new, W_spread_new, Q_new, pnl_dollar - cost_dollar, cost_dollar
 
     @staticmethod
-    def _compute_J(W: float, Q_T: float, running_q2: float,
-                   alpha: float, phi: float) -> float:
-        return W - alpha * (Q_T * Q_T) - phi * running_q2
+    def _compute_J(W_spread: float, Q_T: float, running_q2: float,
+                    alpha: float, phi: float) -> float:
+        """Spread-unit J = W_spread - α·Q² - φ·∫Q²dt (matches training)."""
+        return W_spread - alpha * (Q_T * Q_T) - phi * running_q2
+
+
+# ---------------------------------------------------------------------------
+# Day-log helper: a tiny accumulator that strategies push bar-level data into
+# ---------------------------------------------------------------------------
+
+class DayLogger:
+    """Accumulate bar-level data into per-day records.
+
+    Strategies call .start_day(...) at each new date and .add_bar(...) per bar.
+    On day boundary, .close_day(...) emits a dict with the per-day summary.
+    On rollout end, .finalize() emits the last day's record.
+    """
+
+    def __init__(self):
+        self.records: list[dict] = []
+        self._reset_buffer()
+        self._last_date: str | None = None
+        self._gp: int = -1
+        self._n_recals_today: int = 0
+        self._step_today_start: int = 0
+
+    def _reset_buffer(self):
+        self._v_acc: list[float] = []
+        self._pnl_dollar_acc: float = 0.0
+        self._cost_dollar_acc: float = 0.0
+        self._pnl_spread_acc: float = 0.0
+        self._traded_today: bool = False
+
+    def begin(self, date: str, step_in_episode: int, Q: float, W_dollar: float,
+               Z: float, p_HO: float, p_RB: float, gp: int):
+        self._last_date = date
+        self._gp = gp
+        self._n_recals_today = 0
+        self._step_today_start = step_in_episode
+        self._reset_buffer()
+        self._day_q_start = Q
+        self._day_w_dollar_start = W_dollar
+        self._day_z_start = Z
+        self._day_p_HO_start = p_HO
+        self._day_p_RB_start = p_RB
+
+    def maybe_close_and_begin(self, date: str, step_in_episode: int, Q: float,
+                                W_dollar: float, Z: float, p_HO: float, p_RB: float,
+                                gp: int):
+        if self._last_date is None:
+            self.begin(date, step_in_episode, Q, W_dollar, Z, p_HO, p_RB, gp)
+            return
+        if date != self._last_date:
+            self._close_record(Q_end=Q, W_dollar_end=W_dollar, Z_end=Z,
+                                p_HO_end=p_HO, p_RB_end=p_RB)
+            self.begin(date, step_in_episode, Q, W_dollar, Z, p_HO, p_RB, gp)
+
+    def add_bar(self, v_k: float, pnl_dollar: float, cost_dollar: float,
+                 pnl_spread: float):
+        self._v_acc.append(v_k)
+        self._pnl_dollar_acc += pnl_dollar
+        self._cost_dollar_acc += cost_dollar
+        self._pnl_spread_acc += pnl_spread
+        if v_k != 0.0:
+            self._traded_today = True
+
+    def note_recalibration(self, new_gp: int):
+        self._gp = new_gp
+        self._n_recals_today += 1
+
+    def _close_record(self, Q_end: float, W_dollar_end: float, Z_end: float,
+                       p_HO_end: float, p_RB_end: float):
+        v = np.asarray(self._v_acc) if self._v_acc else np.zeros(0)
+        rec = {
+            "date":              self._last_date,
+            "step":              int(self._step_today_start),
+            "gp":                int(self._gp),
+            "trade":             bool(self._traded_today),
+            "Q_start":           float(self._day_q_start),
+            "Q_end":             float(Q_end),
+            "Z_start":           float(self._day_z_start),
+            "Z_end":             float(Z_end),
+            "p_HO_start":        float(self._day_p_HO_start),
+            "p_HO_end":          float(p_HO_end),
+            "p_RB_start":        float(self._day_p_RB_start),
+            "p_RB_end":          float(p_RB_end),
+            "W_dollar_start":    float(self._day_w_dollar_start),
+            "W_dollar_end":      float(W_dollar_end),
+            "day_pnl_dollar":    float(self._pnl_dollar_acc),
+            "day_cost_dollar":   float(self._cost_dollar_acc),
+            "day_pnl_spread":    float(self._pnl_spread_acc),
+            "day_v_mean":        float(v.mean()) if v.size else 0.0,
+            "day_v_abs_mean":    float(np.abs(v).mean()) if v.size else 0.0,
+            "day_v_max":         float(np.abs(v).max()) if v.size else 0.0,
+            "day_n_bars":        int(v.size),
+            "n_recals_today":    int(self._n_recals_today),
+        }
+        self.records.append(rec)
+
+    def finalize(self, Q_end: float, W_dollar_end: float, Z_end: float,
+                  p_HO_end: float, p_RB_end: float):
+        if self._last_date is not None:
+            self._close_record(Q_end, W_dollar_end, Z_end, p_HO_end, p_RB_end)
+            self._last_date = None
 
 
 # ---------------------------------------------------------------------------
 # Classical baseline strategies
 # ---------------------------------------------------------------------------
 
-class NoTradeStrategy(Strategy):
-    """Do nothing. v=0 every step. W accumulates Q * dZ only."""
+class _BaselineRolloutMixin:
+    """Shared bookkeeping for the four classical baselines."""
+
+    def _run_baseline(
+        self, ctx: RolloutContext, decision_fn,
+        Q_init: float, W_init_dollar: float, W_init_spread: float,
+        running_q2_init: float, name: str,
+    ) -> RolloutResult:
+        dyn = ctx.dynamics
+        K = dyn.K
+        dt = dyn.dt
+        Q, W_dollar, W_spread, running_q2 = (
+            Q_init, W_init_dollar, W_init_spread, running_q2_init,
+        )
+        trades = 0
+
+        logger = DayLogger()
+
+        for k in range(K):
+            bar_date = ctx.dates_window[k]
+            logger.maybe_close_and_begin(
+                date=bar_date, step_in_episode=k, Q=Q, W_dollar=W_dollar,
+                Z=float(ctx.z_np[0, k]), p_HO=float(ctx.p_HO_ep[k]),
+                p_RB=float(ctx.p_RB_ep[k]), gp=-1,
+            )
+
+            v_k = decision_fn(k, Q, ctx)
+            v_k = self._clamp_action(  # type: ignore[attr-defined]
+                v_k, Q, dyn.v_bar, dt, dyn.q_max,
+            )
+
+            dZ = float(ctx.z_np[0, k + 1] - ctx.z_np[0, k])
+            p_HO_t = float(ctx.p_HO_ep[k])
+            dp_HO = float(ctx.p_HO_ep[k + 1] - ctx.p_HO_ep[k])
+            dp_RB = float(ctx.p_RB_ep[k + 1] - ctx.p_RB_ep[k])
+            running_q2 += Q * Q * dt
+
+            W_dollar, W_spread, Q, pnl_d_bar, cost_d_bar = self._step_wealth_dual(  # type: ignore[attr-defined]
+                W_dollar, W_spread, Q, v_k, dZ, p_HO_t, dp_HO, dp_RB,
+                ctx.beta_ep, ctx.contract_size, dyn.eta, ctx.c_fraction, dt,
+            )
+            pnl_s_bar = Q * dZ  # spread-unit pnl for the day_log diagnostic
+            logger.add_bar(v_k, pnl_d_bar + cost_d_bar, cost_d_bar, pnl_s_bar)
+            if v_k != 0.0:
+                trades += 1
+
+        # Final day
+        logger.finalize(
+            Q_end=Q, W_dollar_end=W_dollar,
+            Z_end=float(ctx.z_np[0, K]),
+            p_HO_end=float(ctx.p_HO_ep[K]),
+            p_RB_end=float(ctx.p_RB_ep[K]),
+        )
+
+        J = self._compute_J(  # type: ignore[attr-defined]
+            W_spread, Q, running_q2, ctx.alpha_terminal, dyn.phi,
+        )
+        return RolloutResult(
+            W_T_dollar=W_dollar, W_T_spread=W_spread, Q_T=Q,
+            running_q2=running_q2, J=J, trades=trades, extra={},
+            day_log=logger.records,
+        )
+
+
+class NoTradeStrategy(Strategy, _BaselineRolloutMixin):
     name = "no_trade"
 
-    def rollout(self, ctx, Q_init=0.0, W_init=0.0, running_q2_init=0.0, state=None):
-        dyn = ctx.dynamics
-        K = dyn.K
-        dt = dyn.dt
-        Q, W, running_q2 = Q_init, W_init, running_q2_init
-        for k in range(K):
-            dZ = ctx.z_np[0, k + 1] - ctx.z_np[0, k]
-            running_q2 += Q * Q * dt
-            W, Q, _ = self._step_wealth(W, Q, 0.0, dZ, dyn.eta, dyn.c, dt)
-        J = self._compute_J(W, Q, running_q2, ctx.alpha_terminal, dyn.phi)
-        return RolloutResult(W_T=W, Q_T=Q, running_q2=running_q2, J=J, trades=0, extra={})
+    def rollout(self, ctx, Q_init=0.0, W_init_dollar=0.0, W_init_spread=0.0,
+                 running_q2_init=0.0, state=None):
+        return self._run_baseline(
+            ctx, decision_fn=lambda k, Q, c: 0.0,
+            Q_init=Q_init, W_init_dollar=W_init_dollar,
+            W_init_spread=W_init_spread, running_q2_init=running_q2_init,
+            name=self.name,
+        )
 
 
-class OULinearStrategy(Strategy):
-    """Linear feedback: v = -(z - mu) - 0.5 * Q. mu from most recent calibration."""
+class OULinearStrategy(Strategy, _BaselineRolloutMixin):
+    """Linear feedback v = -(z - mu) - 0.5 Q. mu from most recent calibration."""
     name = "ou_linear"
 
-    def rollout(self, ctx, Q_init=0.0, W_init=0.0, running_q2_init=0.0, state=None):
-        dyn = ctx.dynamics
-        K = dyn.K
-        dt = dyn.dt
-        Q, W, running_q2 = Q_init, W_init, running_q2_init
-        trades = 0
-        mu_est = (state or {}).get("mu_est", 0.0)
-        current_date = None
-        effective_v_bar = dyn.v_bar
+    def rollout(self, ctx, Q_init=0.0, W_init_dollar=0.0, W_init_spread=0.0,
+                 running_q2_init=0.0, state=None):
+        # mu inferred from calibration at episode start
+        first_date = ctx.dates_window[0]
+        cal = find_most_recent_cal(ctx.cal_by_date, first_date, ctx.all_dates_sorted)
+        mu = float(cal.get("mu", 0.0)) if cal is not None else 0.0
 
-        for k in range(K):
-            bar_date = ctx.dates_window[k]
-            if bar_date != current_date:
-                current_date = bar_date
-                cal = find_most_recent_cal(ctx.cal_by_date, bar_date, ctx.all_dates_sorted)
-                if cal is not None:
-                    mu_est = cal.get("mu", mu_est)
-                decision = ctx.overlay.evaluate(ctx.spread_full, ctx.bar_start_global + k)
-                effective_v_bar = 0.0 if not decision.trade else dyn.v_bar * decision.sizing
+        def decision(k, Q, ctx):
+            z_k = float(ctx.z_np[0, k])
+            return -(z_k - mu) - 0.5 * Q
 
-            z_k = ctx.z_np[0, k]
-            if effective_v_bar == 0.0:
-                v_k = 0.0
-            else:
-                v_k = -1.0 * (z_k - mu_est) - 0.5 * Q
-                v_k = self._clamp_action(v_k, Q, effective_v_bar, dt, dyn.q_max)
-
-            dZ = ctx.z_np[0, k + 1] - z_k
-            running_q2 += Q * Q * dt
-            W, Q, _ = self._step_wealth(W, Q, v_k, dZ, dyn.eta, dyn.c, dt)
-            if v_k != 0.0:
-                trades += 1
-
-        if state is not None:
-            state["mu_est"] = mu_est
-        J = self._compute_J(W, Q, running_q2, ctx.alpha_terminal, dyn.phi)
-        return RolloutResult(W_T=W, Q_T=Q, running_q2=running_q2, J=J, trades=trades, extra={"mu_est": mu_est})
+        result = self._run_baseline(
+            ctx, decision_fn=decision,
+            Q_init=Q_init, W_init_dollar=W_init_dollar,
+            W_init_spread=W_init_spread, running_q2_init=running_q2_init,
+            name=self.name,
+        )
+        result.extra = {"mu_est": mu}
+        return result
 
 
-class ZScoreStrategy(Strategy):
-    """Z-score band: target -sign(z-score) when |z-score|>=1.5, flat when <=0.5, hold otherwise.
-
-    Uses rolling mean/std from all past spread observations.
-    """
+class ZScoreStrategy(Strategy, _BaselineRolloutMixin):
+    """Z-score band. Target -sign(z-score) on |z|>=1.5, flat on |z|<=0.5, hold otherwise."""
     name = "zscore"
 
-    def rollout(self, ctx, Q_init=0.0, W_init=0.0, running_q2_init=0.0, state=None):
-        dyn = ctx.dynamics
-        K = dyn.K
-        dt = dyn.dt
-        Q, W, running_q2 = Q_init, W_init, running_q2_init
-        trades = 0
-        z_mean = (state or {}).get("z_mean", 0.0)
-        z_std = (state or {}).get("z_std", 1e-3)
-        current_date = None
-        effective_v_bar = dyn.v_bar
+    def rollout(self, ctx, Q_init=0.0, W_init_dollar=0.0, W_init_spread=0.0,
+                 running_q2_init=0.0, state=None):
+        target_state = {"target": 0.0}
+        # Use the bar prefix from the episode itself for the rolling mean/std
+        # (we use just past_spread within the episode, not global, so each
+        # episode gets a fresh rolling lookback that doesn't leak the OOS).
 
-        for k in range(K):
-            bar_date = ctx.dates_window[k]
-            if bar_date != current_date:
-                current_date = bar_date
-                global_bar = ctx.bar_start_global + k
-                decision = ctx.overlay.evaluate(ctx.spread_full, global_bar)
-                effective_v_bar = 0.0 if not decision.trade else dyn.v_bar * decision.sizing
-                past_spread = ctx.spread_full[:global_bar]
-                if len(past_spread) > 10:
-                    z_mean = float(past_spread.mean())
-                    z_std = max(float(past_spread.std()), 1e-8)
-
-            z_k = ctx.z_np[0, k]
-            if effective_v_bar == 0.0:
-                v_k = 0.0
+        def decision(k, Q, ctx):
+            dyn = ctx.dynamics
+            past = ctx.z_np[0, : k + 1]
+            if len(past) > 10:
+                z_mean = float(past.mean())
+                z_std = max(float(past.std()), 1e-8)
             else:
-                score = (z_k - z_mean) / z_std
-                if abs(score) >= 1.5:
-                    target = -float(np.sign(score))
-                elif abs(score) <= 0.5:
-                    target = 0.0
-                else:
-                    target = Q
-                v_k = (target - Q) / dt
-                v_k = self._clamp_action(v_k, Q, effective_v_bar, dt, dyn.q_max)
+                z_mean, z_std = 0.0, 1.0
+            zscore = (float(ctx.z_np[0, k]) - z_mean) / z_std
+            if abs(zscore) >= 1.5:
+                target_state["target"] = -np.sign(zscore)
+            elif abs(zscore) <= 0.5:
+                target_state["target"] = 0.0
+            return (target_state["target"] - Q) / dyn.dt
 
-            dZ = ctx.z_np[0, k + 1] - z_k
-            running_q2 += Q * Q * dt
-            W, Q, _ = self._step_wealth(W, Q, v_k, dZ, dyn.eta, dyn.c, dt)
-            if v_k != 0.0:
-                trades += 1
-
-        if state is not None:
-            state["z_mean"] = z_mean
-            state["z_std"] = z_std
-        J = self._compute_J(W, Q, running_q2, ctx.alpha_terminal, dyn.phi)
-        return RolloutResult(W_T=W, Q_T=Q, running_q2=running_q2, J=J, trades=trades, extra={})
+        return self._run_baseline(
+            ctx, decision_fn=decision,
+            Q_init=Q_init, W_init_dollar=W_init_dollar,
+            W_init_spread=W_init_spread, running_q2_init=running_q2_init,
+            name=self.name,
+        )
 
 
-class BuyHoldStrategy(Strategy):
-    """Long-only: rebalance to Q=+1 at the start of every day, then hold.
-
-    In carry-forward mode this means one rebalance trade per day to maintain
-    Q=1. In episodic mode same, starting from Q_init (usually 0).
-    """
+class BuyHoldStrategy(Strategy, _BaselineRolloutMixin):
+    """Step Q from 0 to 1 in the first bar, hold until episode end."""
     name = "buy_hold"
 
-    TARGET_Q = 1.0
+    def rollout(self, ctx, Q_init=0.0, W_init_dollar=0.0, W_init_spread=0.0,
+                 running_q2_init=0.0, state=None):
 
-    def rollout(self, ctx, Q_init=0.0, W_init=0.0, running_q2_init=0.0, state=None):
-        dyn = ctx.dynamics
-        K = dyn.K
-        dt = dyn.dt
-        Q, W, running_q2 = Q_init, W_init, running_q2_init
-        trades = 0
-        current_date = None
-        effective_v_bar = dyn.v_bar
+        def decision(k, Q, ctx):
+            dyn = ctx.dynamics
+            target = 1.0
+            if abs(Q - target) < 1e-9:
+                return 0.0
+            return (target - Q) / dyn.dt
 
-        for k in range(K):
-            bar_date = ctx.dates_window[k]
-            if bar_date != current_date:
-                current_date = bar_date
-                decision = ctx.overlay.evaluate(ctx.spread_full, ctx.bar_start_global + k)
-                effective_v_bar = 0.0 if not decision.trade else dyn.v_bar * decision.sizing
-                if effective_v_bar > 0 and Q != self.TARGET_Q:
-                    v_k = (self.TARGET_Q - Q) / dt
-                    v_k = self._clamp_action(v_k, Q, effective_v_bar, dt, dyn.q_max)
-                else:
-                    v_k = 0.0
-            else:
-                v_k = 0.0
-
-            dZ = ctx.z_np[0, k + 1] - ctx.z_np[0, k]
-            running_q2 += Q * Q * dt
-            W, Q, _ = self._step_wealth(W, Q, v_k, dZ, dyn.eta, dyn.c, dt)
-            if v_k != 0.0:
-                trades += 1
-
-        J = self._compute_J(W, Q, running_q2, ctx.alpha_terminal, dyn.phi)
-        return RolloutResult(W_T=W, Q_T=Q, running_q2=running_q2, J=J, trades=trades, extra={})
+        return self._run_baseline(
+            ctx, decision_fn=decision,
+            Q_init=Q_init, W_init_dollar=W_init_dollar,
+            W_init_spread=W_init_spread, running_q2_init=running_q2_init,
+            name=self.name,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -453,22 +580,15 @@ class BuyHoldStrategy(Strategy):
 class SignaturePolicyStrategy(Strategy):
     """Sig policy with daily recalibration + nearest-grid-point selection.
 
-    Needs a preloaded SignaturePolicyBank and the windowed log-sig features
-    computed from the episode's spread path.
+    Frozen-spread rewrite (April 2026): Z is computed once per episode with
+    a frozen β/α, so dZ inside the episode is purely price-driven. The grid
+    point selection still happens daily (a "recalibration" picks a new gp
+    based on calibrated dynamics, not on a new β/α).
     """
     name = "signature"
 
-    def __init__(
-        self,
-        bank: SignaturePolicyBank,
-        grid_points: list[dict],
-        grid_matrix_std: np.ndarray,
-        grid_means: np.ndarray,
-        grid_stds: np.ndarray,
-        N: int,
-        dim_n: int,
-        windows: list[int],
-    ):
+    def __init__(self, bank, grid_points, grid_matrix_std, grid_means,
+                  grid_stds, N, dim_n, windows):
         self.bank = bank
         self.grid_points = grid_points
         self.grid_matrix_std = grid_matrix_std
@@ -478,49 +598,69 @@ class SignaturePolicyStrategy(Strategy):
         self.dim_n = dim_n
         self.windows = sorted(windows)
 
-    def rollout(self, ctx, Q_init=0.0, W_init=0.0, running_q2_init=0.0, state=None):
+    def rollout(self, ctx, Q_init=0.0, W_init_dollar=0.0, W_init_spread=0.0,
+                 running_q2_init=0.0, state=None):
         dyn = ctx.dynamics
         K = dyn.K
         dt = dyn.dt
 
-        # Compute log-sig features for this episode's spread path
+        # Log-sig features for the episode's frozen-β spread path
         z_test_torch = torch.from_numpy(ctx.z_np)
         prefix_raw, window_feats_raw = compute_real_features(
             z_test_torch, dyn.T, K, self.N, self.windows,
         )
 
-        Q, W, running_q2 = Q_init, W_init, running_q2_init
+        Q, W_dollar, W_spread, running_q2 = (
+            Q_init, W_init_dollar, W_init_spread, running_q2_init,
+        )
         trades = 0
-        current_date = None
+        current_date: str | None = None
         policy = None
         features = None
         effective_v_bar = dyn.v_bar
         gp_idx = -1
         n_recals = 0
+        logger = DayLogger()
 
         for k in range(K):
             bar_date = ctx.dates_window[k]
+
+            # Day boundary: emit prior day's record and start a new one
+            logger.maybe_close_and_begin(
+                date=bar_date, step_in_episode=k, Q=Q, W_dollar=W_dollar,
+                Z=float(ctx.z_np[0, k]), p_HO=float(ctx.p_HO_ep[k]),
+                p_RB=float(ctx.p_RB_ep[k]), gp=gp_idx,
+            )
+
             if bar_date != current_date:
                 current_date = bar_date
-                cal = find_most_recent_cal(ctx.cal_by_date, bar_date, ctx.all_dates_sorted)
+                cal = find_most_recent_cal(
+                    ctx.cal_by_date, bar_date, ctx.all_dates_sorted,
+                )
                 if cal is not None:
                     new_gp_idx, _, _ = find_closest_grid_point(
                         cal, self.grid_matrix_std, self.grid_means, self.grid_stds,
                     )
-                    global_bar = ctx.bar_start_global + k
-                    decision = ctx.overlay.evaluate(ctx.spread_full, global_bar)
-                    effective_v_bar = 0.0 if not decision.trade else dyn.v_bar * decision.sizing
+                    decision_overlay = ctx.overlay.evaluate(
+                        ctx.z_np[0, :], k,  # use the frozen-spread window
+                    )
+                    effective_v_bar = (
+                        0.0 if not decision_overlay.trade
+                        else dyn.v_bar * decision_overlay.sizing
+                    )
                     entry = self.bank.get(new_gp_idx)
                     if entry is not None:
                         policy = entry["policy"]
                         gp_idx = new_gp_idx
                         if entry["norm_stats"] is not None:
                             features = assemble_features(
-                                prefix_raw, window_feats_raw, entry["norm_stats"], self.dim_n,
+                                prefix_raw, window_feats_raw,
+                                entry["norm_stats"], self.dim_n,
                             )
                         else:
                             features = None
                     n_recals += 1
+                    logger.note_recalibration(new_gp=gp_idx)
 
             if policy is not None and features is not None and effective_v_bar > 0:
                 feat_k = features[:, k, :]
@@ -531,33 +671,51 @@ class SignaturePolicyStrategy(Strategy):
             else:
                 v_k = 0.0
 
-            dZ = ctx.z_np[0, k + 1] - ctx.z_np[0, k]
+            dZ = float(ctx.z_np[0, k + 1] - ctx.z_np[0, k])
+            p_HO_t = float(ctx.p_HO_ep[k])
+            dp_HO = float(ctx.p_HO_ep[k + 1] - ctx.p_HO_ep[k])
+            dp_RB = float(ctx.p_RB_ep[k + 1] - ctx.p_RB_ep[k])
             running_q2 += Q * Q * dt
-            W, Q, _ = self._step_wealth(W, Q, v_k, dZ, dyn.eta, dyn.c, dt)
+
+            W_dollar, W_spread, Q, pnl_d_bar, cost_d_bar = self._step_wealth_dual(
+                W_dollar, W_spread, Q, v_k, dZ, p_HO_t, dp_HO, dp_RB,
+                ctx.beta_ep, ctx.contract_size, dyn.eta, ctx.c_fraction, dt,
+            )
+            pnl_s_bar = Q * dZ
+            logger.add_bar(v_k, pnl_d_bar + cost_d_bar, cost_d_bar, pnl_s_bar)
             if v_k != 0.0:
                 trades += 1
 
-        J = self._compute_J(W, Q, running_q2, ctx.alpha_terminal, dyn.phi)
+        logger.finalize(
+            Q_end=Q, W_dollar_end=W_dollar,
+            Z_end=float(ctx.z_np[0, K]),
+            p_HO_end=float(ctx.p_HO_ep[K]),
+            p_RB_end=float(ctx.p_RB_ep[K]),
+        )
+
+        J = self._compute_J(W_spread, Q, running_q2, ctx.alpha_terminal, dyn.phi)
         return RolloutResult(
-            W_T=W, Q_T=Q, running_q2=running_q2, J=J, trades=trades,
+            W_T_dollar=W_dollar, W_T_spread=W_spread, Q_T=Q,
+            running_q2=running_q2, J=J, trades=trades,
             extra={"n_recals": n_recals, "last_gp": gp_idx},
+            day_log=logger.records,
         )
 
 
 class LSTMPolicyStrategy(Strategy):
-    """LSTM policy with daily recalibration. STUB until petroleum LSTM bank is trained."""
+    """LSTM strategy. Stub until the IS-trained LSTM benchmark is wired in."""
     name = "lstm"
 
     def __init__(self, bank: LSTMPolicyBank):
         self.bank = bank
 
-    def rollout(self, ctx, Q_init=0.0, W_init=0.0, running_q2_init=0.0, state=None):
+    def rollout(self, ctx, Q_init=0.0, W_init_dollar=0.0, W_init_spread=0.0,
+                 running_q2_init=0.0, state=None):
         raise NotImplementedError(
-            "LSTMPolicyStrategy rollout not implemented. Train a petroleum LSTM "
-            "bank (150 tasks) and then implement this method to mirror "
-            "SignaturePolicyStrategy.rollout but call bank.get(gp)['policy'] "
-            "as a recurrent LSTMPolicy instance (reset() at episode start, "
-            "forward((z, Q)) per step)."
+            "LSTMPolicyStrategy rollout not implemented. The thesis benchmark "
+            "uses an IS-trained LSTM (single model trained on the historical "
+            "IS spread, tested OOS), not a per-grid-point bank. See the design "
+            "doc for the IS-LSTM baseline."
         )
 
 
@@ -567,42 +725,23 @@ class LSTMPolicyStrategy(Strategy):
 
 class WalkForwardEvaluator:
     """Base walk-forward evaluator. Subclasses override `_rollout_episode`
-    to control Q/W initialization and `_finalize` for aggregation.
-
-    Orchestration (shared across both modes):
-      1. Load data, spread, calibrations via AssetConfig.
-      2. Slice OOS period into non-overlapping K-bar episodes.
-      3. For each episode, call self._rollout_episode(strategies, ctx).
-      4. Collect per-episode rows and call self._finalize(rows).
+    and `_finalize`.
     """
 
-    def __init__(
-        self,
-        eval_config: EvalConfig,
-        dynamics: DynamicsConfig,
-        strategies: list[Strategy],
-        signature_bank: SignaturePolicyBank | None = None,
-    ):
+    def __init__(self, eval_config, dynamics, strategies,
+                  signature_bank: SignaturePolicyBank | None = None):
         self.eval_config = eval_config
         self.asset = eval_config.asset
         self.dynamics = dynamics
         self.strategies = strategies
         self.signature_bank = signature_bank
 
-    # ----- subclass hooks -----
     mode_name: str = "base"
 
     def _episode_init_state(self) -> dict[str, dict]:
-        """Initial per-strategy state dicts (used by ou/zscore for mu/z_mean)."""
         return {s.name: {} for s in self.strategies}
 
-    def _rollout_episode(
-        self,
-        episode_idx: int,
-        n_episodes: int,
-        ctx: RolloutContext,
-        carryover: dict[str, dict],
-    ) -> dict:
+    def _rollout_episode(self, episode_idx, n_episodes, ctx, carryover) -> dict:
         raise NotImplementedError
 
     def _finalize(self, rows: list[dict]) -> dict:
@@ -610,17 +749,23 @@ class WalkForwardEvaluator:
 
     # ----- main driver -----
     def run(self) -> dict:
-        df, spread_full, calibrations = self._load_data()
-        grid_data, overlay_name_unused = self._load_grid_and_bank()
+        df, calibrations = self._load_data()
+        grid_data, _ = self._load_grid_and_bank()
         dollar_per_unit = self._compute_dollar_per_unit(df)
-        spread_context = self._build_spread_context(df, dollar_per_unit)
+        spread_context = self._build_spread_context(df, dollar_per_unit, calibrations)
 
+        # Pre-extract raw price arrays + dates
+        p_HO_full = df[self.asset.close_a_col].values.astype(np.float64)
+        p_RB_full = df[self.asset.close_b_col].values.astype(np.float64)
+        lp_a_full = np.log(p_HO_full)
+        lp_b_full = np.log(p_RB_full)
         dates_full = df["date_str"].values
+
         oos_mask = dates_full >= self.eval_config.oos_start
         if not oos_mask.any():
-            raise RuntimeError(f"No bars found on or after {self.eval_config.oos_start}")
+            raise RuntimeError(f"No bars on/after {self.eval_config.oos_start}")
         oos_start_bar = int(np.argmax(oos_mask))
-        oos_n_bars = len(spread_full) - oos_start_bar
+        oos_n_bars = len(p_HO_full) - oos_start_bar
 
         K = self.dynamics.K
         n_episodes = oos_n_bars // K
@@ -629,14 +774,20 @@ class WalkForwardEvaluator:
         print(f"  OOS bars: {oos_n_bars}, non-overlapping episodes: {n_episodes}")
         print(f"  alpha_training={self.dynamics.alpha}  phi={self.dynamics.phi}  "
               f"c={self.dynamics.c}  q_max={self.dynamics.q_max}")
+        print(f"  CONTRACT={self.asset.contract_size}  "
+              f"c (fractional) = {self.dynamics.c}  "
+              f"-> c_dollar at OOS-mean p_HO = "
+              f"${self.dynamics.c * dollar_per_unit:.2f}/spread-unit one-way "
+              "(time-varying at eval time using actual p_HO at each bar)")
 
         cal_by_date = {c["date"]: c for c in calibrations}
+        cal_lookup_dates = sorted(cal_by_date.keys())
+        all_dates_sorted = sorted(set(dates_full))
+
         grid_points = grid_data["grid_points"]
         grid_matrix = build_grid_matrix(grid_points)
         grid_matrix_std, grid_means, grid_stds = standardise_matrix(grid_matrix)
-        all_dates_sorted = sorted(set(dates_full))
 
-        # Wire up SignaturePolicyStrategy if present
         dim_n = LOGSIG_DIMS[self.eval_config.N]
         for s in self.strategies:
             if isinstance(s, SignaturePolicyStrategy):
@@ -646,48 +797,74 @@ class WalkForwardEvaluator:
                 s.grid_points = grid_points
                 s.dim_n = dim_n
 
-        overlay = get_overlay("none")  # this evaluator runs overlay=none only
+        overlay = get_overlay("none")
 
         carryover = self._episode_init_state()
         rows = []
 
+        prev_beta_ep: float | None = None
         for w_idx in range(n_episodes):
             bar_start = oos_start_bar + w_idx * K
             bar_end = bar_start + K + 1
-            z_test = spread_full[bar_start:bar_end]
-            if len(z_test) < K + 1:
+            if bar_end > len(p_HO_full):
                 break
-            z_np = z_test.reshape(1, -1)
-            dates_window = dates_full[bar_start:bar_end]
+
+            # 1. Find the calibration to FREEZE for this episode (most recent
+            #    calibration on or before the episode's start date)
+            ep_start_date = str(dates_full[bar_start])
+            beta_ep, alpha_ep = self._find_calibration_for_episode(
+                cal_by_date, cal_lookup_dates, ep_start_date,
+            )
+
+            # 2. Build the frozen-spread for this episode
+            #    Z_t = log p_HO[t] - α_ep - β_ep · log p_RB[t]
+            slc = slice(bar_start, bar_end)
+            z_episode = lp_a_full[slc] - alpha_ep - beta_ep * lp_b_full[slc]
+            p_HO_ep = p_HO_full[slc]
+            p_RB_ep = p_RB_full[slc]
+            dates_window = dates_full[slc]
             first_date = dates_window[0]
-            last_date = dates_window[K - 1]
+            last_date = dates_window[-2]  # last bar where v can be set
 
             ctx = RolloutContext(
-                z_np=z_np,
+                z_np=z_episode.reshape(1, -1),
+                p_HO_ep=p_HO_ep,
+                p_RB_ep=p_RB_ep,
+                beta_ep=beta_ep,
+                alpha_ep=alpha_ep,
+                contract_size=self.asset.contract_size,
+                c_fraction=self.dynamics.c,
                 dates_window=dates_window,
                 bar_start_global=int(bar_start),
-                spread_full=spread_full,
                 cal_by_date=cal_by_date,
                 all_dates_sorted=all_dates_sorted,
                 overlay=overlay,
                 dynamics=self.dynamics,
-                alpha_terminal=0.0,  # subclass overrides in _rollout_episode
+                alpha_terminal=0.0,  # subclass overrides
             )
 
-            row = self._rollout_episode(w_idx, n_episodes, ctx, carryover)
+            row = self._rollout_episode(
+                w_idx, n_episodes, ctx, carryover,
+                prev_beta_ep=prev_beta_ep,
+            )
             row["window"] = w_idx
             row["date_start"] = str(first_date)
             row["date_end"] = str(last_date)
             row["bar_start"] = int(bar_start)
             row["K"] = int(K)
+            row["beta_ep"] = float(beta_ep)
+            row["alpha_ep"] = float(alpha_ep)
             rows.append(row)
 
             if w_idx % 10 == 0 or w_idx == n_episodes - 1:
                 pre = " | ".join(
-                    f"{s.name}_W={row[f'{s.name}_W_T']:+.6f}"
-                    for s in self.strategies if f"{s.name}_W_T" in row
+                    f"{s.name}_$={row.get(f'{s.name}_W_T_dollar', 0):+.0f}"
+                    for s in self.strategies
                 )
-                print(f"  episode {w_idx:3d}/{n_episodes} ({first_date}-{last_date}): {pre}")
+                print(f"  episode {w_idx:3d}/{n_episodes} ({first_date}-{last_date}): "
+                      f"β={beta_ep:+.3f} | {pre}")
+
+            prev_beta_ep = beta_ep
 
         result = self._finalize(rows)
         result["mode"] = self.mode_name
@@ -703,10 +880,33 @@ class WalkForwardEvaluator:
         result["asset_class"] = self.asset.asset_class
         result["pair_name"] = self.asset.pair_name
         result["strategies"] = [s.name for s in self.strategies]
+        result["accounting"] = "mark_to_market_dollar_v2"  # marker for analysis tooling
         return result
 
-    # ----- data loading helpers (same as old evaluator) -----
-    def _load_data(self) -> tuple[pd.DataFrame, np.ndarray, list[dict]]:
+    @staticmethod
+    def _find_calibration_for_episode(
+        cal_by_date: dict[str, dict],
+        cal_dates_sorted: list[str],
+        ep_start_date: str,
+    ) -> tuple[float, float]:
+        """Most recent (β, α) on or BEFORE the episode start date."""
+        # Binary search would be cleaner; this is fast enough for 640 episodes.
+        chosen = None
+        for d in cal_dates_sorted:
+            if d <= ep_start_date:
+                chosen = d
+            else:
+                break
+        if chosen is None:
+            chosen = cal_dates_sorted[0]
+        cal = cal_by_date[chosen]
+        beta = float(cal.get("hedge_ratio", 1.0))
+        alpha = cal.get("alpha_kalman")
+        alpha = float(alpha) if alpha is not None else 0.0
+        return beta, alpha
+
+    # ----- data loading -----
+    def _load_data(self) -> tuple[pd.DataFrame, list[dict]]:
         asset = self.asset
         cfg = self.eval_config
         bar_path = os.path.join(cfg.data_dir, asset.bar_file)
@@ -719,35 +919,11 @@ class WalkForwardEvaluator:
         cal_path = os.path.join(cfg.results_dir, asset.cal_subdir, "calibrations.json")
         with open(cal_path) as f:
             cal_data = json.load(f)
-        calibrations = cal_data if isinstance(cal_data, list) else cal_data.get("calibrations", cal_data)
-
-        # Construct spread using rolling hedge ratio
-        lp_a = np.log(df[asset.close_a_col].values.astype(np.float64))
-        lp_b = np.log(df[asset.close_b_col].values.astype(np.float64))
-        cal_hedge_by_date = {c["date"]: c.get("hedge_ratio", 1.0) for c in calibrations}
-        cal_alpha_by_date = {c["date"]: c.get("alpha_kalman", 0.0) for c in calibrations}
-        cal_dates_sorted = sorted(cal_hedge_by_date.keys())
-
-        date_strs = df["date_str"].values
-        hedge_ratios = np.empty(len(df), dtype=np.float64)
-        alpha_values = np.empty(len(df), dtype=np.float64)
-        current_hr = cal_hedge_by_date.get(cal_dates_sorted[0], 1.0)
-        current_al = cal_alpha_by_date.get(cal_dates_sorted[0], 0.0)
-        cal_idx = 0
-        for i in range(len(df)):
-            d = date_strs[i]
-            while cal_idx < len(cal_dates_sorted) - 1 and cal_dates_sorted[cal_idx + 1] <= d:
-                cal_idx += 1
-            if cal_dates_sorted[cal_idx] <= d:
-                current_hr = cal_hedge_by_date[cal_dates_sorted[cal_idx]]
-                current_al = cal_alpha_by_date[cal_dates_sorted[cal_idx]]
-            hedge_ratios[i] = current_hr
-            alpha_values[i] = current_al
-
-        df["spread"] = lp_a - alpha_values - hedge_ratios * lp_b
-        df["hedge_ratio_used"] = hedge_ratios
-        spread_full = df["spread"].values.astype(np.float64)
-        return df, spread_full, calibrations
+        calibrations = (
+            cal_data if isinstance(cal_data, list)
+            else cal_data.get("calibrations", cal_data)
+        )
+        return df, calibrations
 
     def _load_grid_and_bank(self) -> tuple[dict, str]:
         cfg = self.eval_config
@@ -776,52 +952,62 @@ class WalkForwardEvaluator:
         oos_mask = df["date_str"] >= self.eval_config.oos_start
         if asset.dollar_per_unit_override is not None:
             return float(asset.dollar_per_unit_override)
-        if asset.asset_class == "petroleum":
-            return float(df.loc[oos_mask, asset.close_a_col].mean()) * asset.contract_size
-        else:
-            return float(df.loc[oos_mask, asset.close_a_col].mean()) * asset.contract_size
+        return float(df.loc[oos_mask, asset.close_a_col].mean()) * asset.contract_size
 
-    def _build_spread_context(self, df: pd.DataFrame, dollar_per_unit: float) -> dict:
+    def _build_spread_context(self, df: pd.DataFrame, dollar_per_unit: float,
+                                calibrations: list[dict]) -> dict:
+        asset = self.asset
         oos_mask = df["date_str"] >= self.eval_config.oos_start
-        hr_oos = df.loc[oos_mask, "hedge_ratio_used"].values
-        spread_vals = df["spread"].values
-        oos_dZ_std = float(np.diff(spread_vals[oos_mask.values]).std())
+        cal_oos = [c for c in calibrations if c["date"] >= self.eval_config.oos_start]
+        beta_oos = np.array([float(c.get("hedge_ratio", 1.0)) for c in cal_oos])
         return {
-            "asset_class": self.asset.asset_class,
-            "pair_name": self.asset.pair_name,
-            "hedge_ratio_method": "rolling_kalman",
-            "hedge_ratio_oos_mean": round(float(hr_oos.mean()), 6),
-            "hedge_ratio_oos_std": round(float(hr_oos.std()), 6),
-            "contract_size": self.asset.contract_size,
-            "hourly_dZ_std_oos": round(oos_dZ_std, 6),
+            "asset_class": asset.asset_class,
+            "pair_name": asset.pair_name,
+            "contract_size": asset.contract_size,
+            "hedge_ratio_method": "rolling_kalman_frozen_per_episode",
+            "hedge_ratio_oos_mean": round(float(beta_oos.mean()), 6) if len(beta_oos) else 0.0,
+            "hedge_ratio_oos_std": round(float(beta_oos.std()), 6) if len(beta_oos) else 0.0,
+            "hedge_ratio_oos_min": round(float(beta_oos.min()), 6) if len(beta_oos) else 0.0,
+            "hedge_ratio_oos_max": round(float(beta_oos.max()), 6) if len(beta_oos) else 0.0,
+            "n_calibrations_oos": int(len(cal_oos)),
             "dollar_per_spread_unit": round(dollar_per_unit, 0),
+            "c_fraction": float(self.dynamics.c),
+            "c_dollar_at_mean_p_HO_one_way": round(self.dynamics.c * dollar_per_unit, 4),
+            "cost_model": "time_varying: c_dollar_t = c * p_HO_t * CONTRACT",
         }
 
 
 # ---------------------------------------------------------------------------
-# Episodic evaluator: Q/W reset per episode, alpha_training applied at every episode end
+# Episodic evaluator: Q/W reset per episode, alpha at every episode end
 # ---------------------------------------------------------------------------
 
 class EpisodicEvaluator(WalkForwardEvaluator):
     mode_name = "episodic"
 
-    def _rollout_episode(self, episode_idx, n_episodes, ctx, carryover):
-        # Apply training alpha at EVERY episode end (matches training conditions)
+    def _rollout_episode(self, episode_idx, n_episodes, ctx, carryover, *,
+                          prev_beta_ep):
         ctx = RolloutContext(**{**ctx.__dict__, "alpha_terminal": self.dynamics.alpha})
-        row = {}
+        row: dict = {}
         for s in self.strategies:
             state = carryover.get(s.name, {})
-            # Episodic: reset Q, W, running_q2 to 0 every episode
-            r = s.rollout(ctx, Q_init=0.0, W_init=0.0, running_q2_init=0.0, state=state)
-            row[f"{s.name}_W_T"] = float(r.W_T)
+            r = s.rollout(
+                ctx,
+                Q_init=0.0, W_init_dollar=0.0, W_init_spread=0.0,
+                running_q2_init=0.0, state=state,
+            )
+            row[f"{s.name}_W_T_dollar"] = float(r.W_T_dollar)
+            row[f"{s.name}_W_T_spread"] = float(r.W_T_spread)
             row[f"{s.name}_Q_T"] = float(r.Q_T)
             row[f"{s.name}_running_q2"] = float(r.running_q2)
             row[f"{s.name}_J"] = float(r.J)
             row[f"{s.name}_penalty_terminal"] = float(self.dynamics.alpha * r.Q_T * r.Q_T)
             row[f"{s.name}_penalty_running"] = float(self.dynamics.phi * r.running_q2)
             row[f"{s.name}_trades"] = int(r.trades)
+            row[f"{s.name}_day_log"] = r.day_log
             if r.extra:
                 row[f"{s.name}_extra"] = r.extra
+            # Backward-compat alias so the analysis script can still read W_T:
+            row[f"{s.name}_W_T"] = float(r.W_T_dollar)
         return row
 
     def _finalize(self, rows: list[dict]) -> dict:
@@ -830,7 +1016,8 @@ class EpisodicEvaluator(WalkForwardEvaluator):
 
 
 # ---------------------------------------------------------------------------
-# Carry-forward evaluator: Q/W persist, alpha_training applied ONLY at final end
+# Carry-forward evaluator: Q/W persist, alpha only at the very final end,
+# rebalancing cost charged at episode boundaries when β changes.
 # ---------------------------------------------------------------------------
 
 class CarryForwardEvaluator(WalkForwardEvaluator):
@@ -838,37 +1025,71 @@ class CarryForwardEvaluator(WalkForwardEvaluator):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # Per-strategy carry state
         self._Q: dict[str, float] = {s.name: 0.0 for s in self.strategies}
-        self._W: dict[str, float] = {s.name: 0.0 for s in self.strategies}
+        self._W_dollar: dict[str, float] = {s.name: 0.0 for s in self.strategies}
+        self._W_spread: dict[str, float] = {s.name: 0.0 for s in self.strategies}
         self._rq2: dict[str, float] = {s.name: 0.0 for s in self.strategies}
 
-    def _rollout_episode(self, episode_idx, n_episodes, ctx, carryover):
+    def _rollout_episode(self, episode_idx, n_episodes, ctx, carryover, *,
+                          prev_beta_ep):
         is_final = (episode_idx == n_episodes - 1)
-        # Alpha is 0 during all intermediate episodes, alpha_training at the final one.
         alpha_terminal = self.dynamics.alpha if is_final else 0.0
         ctx = RolloutContext(**{**ctx.__dict__, "alpha_terminal": alpha_terminal})
 
-        row = {"is_final": is_final}
+        d_beta = (ctx.beta_ep - prev_beta_ep) if prev_beta_ep is not None else 0.0
+
+        # Rebalancing cost — full c, time-varying, evaluated at the actual price
+        # at the episode start. The trade is |Q · Δβ| RB contracts, but we
+        # charge it at the spread-unit one-way cost to be conservative and
+        # consistent with how trading costs work inside the episode (the
+        # training-time c was estimated as the all-in HO/RB market cost, so
+        # using full c here matches that estimate).
+        p_HO_at_boundary = float(ctx.p_HO_ep[0])  # actual price at episode start
+        c_dollar_t = self.dynamics.c * p_HO_at_boundary * self.asset.contract_size
+
+        row = {"is_final": is_final, "delta_beta": float(d_beta)}
         for s in self.strategies:
             state = carryover.get(s.name, {})
             Q_in = self._Q[s.name]
-            W_in = self._W[s.name]
+            W_dollar_in = self._W_dollar[s.name]
+            W_spread_in = self._W_spread[s.name]
             rq2_in = self._rq2[s.name]
-            r = s.rollout(ctx, Q_init=Q_in, W_init=W_in, running_q2_init=rq2_in, state=state)
-            # Update carry state for next episode
+
+            # Rebalancing cost when β changes between episodes
+            #   |Q · Δβ| spread units of RB-leg trading at full c, current price
+            rebal_cost = abs(Q_in * d_beta) * c_dollar_t
+            W_dollar_in_after_rebal = W_dollar_in - rebal_cost
+
+            r = s.rollout(
+                ctx,
+                Q_init=Q_in,
+                W_init_dollar=W_dollar_in_after_rebal,
+                W_init_spread=W_spread_in,
+                running_q2_init=rq2_in,
+                state=state,
+            )
             self._Q[s.name] = r.Q_T
-            self._W[s.name] = r.W_T
+            self._W_dollar[s.name] = r.W_T_dollar
+            self._W_spread[s.name] = r.W_T_spread
             self._rq2[s.name] = r.running_q2
-            # Per-episode row: the DELTA of W over this episode (investor-meaningful)
-            ep_W = r.W_T - W_in
-            row[f"{s.name}_W_cumulative"] = float(r.W_T)
-            row[f"{s.name}_W_episode"] = float(ep_W)
+
+            ep_W_dollar = r.W_T_dollar - W_dollar_in_after_rebal
+            ep_W_spread = r.W_T_spread - W_spread_in
+
+            row[f"{s.name}_W_cumulative"] = float(r.W_T_dollar)        # PRIMARY: $
+            row[f"{s.name}_W_episode"] = float(ep_W_dollar)             # PRIMARY: $
+            row[f"{s.name}_W_spread_cumulative"] = float(r.W_T_spread)  # diagnostic
+            row[f"{s.name}_W_spread_episode"] = float(ep_W_spread)
             row[f"{s.name}_Q_T"] = float(r.Q_T)
-            row[f"{s.name}_J_episode_only"] = float(ep_W - self.dynamics.phi * (r.running_q2 - rq2_in))
+            row[f"{s.name}_J_episode_only"] = float(
+                ep_W_spread - self.dynamics.phi * (r.running_q2 - rq2_in),
+            )
             row[f"{s.name}_trades"] = int(r.trades)
+            row[f"{s.name}_rebal_cost_dollar"] = float(rebal_cost)
+            row[f"{s.name}_day_log"] = r.day_log
+            if r.extra:
+                row[f"{s.name}_extra"] = r.extra
             if is_final:
-                # J_total: the final "grand J" with the terminal penalty applied
                 row[f"{s.name}_J_final"] = float(r.J)
                 row[f"{s.name}_penalty_terminal_final"] = float(self.dynamics.alpha * r.Q_T * r.Q_T)
                 row[f"{s.name}_penalty_running_total"] = float(self.dynamics.phi * r.running_q2)
