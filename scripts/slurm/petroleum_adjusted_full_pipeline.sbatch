@@ -270,7 +270,9 @@ if os.path.exists(adj_report):
                   f'{info.get(\"cumulative_factor_range\", [\"?\",\"?\"])[1]:.4f}], '
                   f'max_|log_ratio|={info.get(\"max_abs_log_ratio\", \"?\"):.4f}')
 
-# --- Calibration summary (7 H estimators) ---
+# --- Calibration summary (4 classical H estimators) ---
+# H_whittle, H_log_qv, H_seg_sig were dropped 2026-04-12; only the 4 classical
+# estimators remain.
 cal_path = os.path.join(ADJ_RESULTS, 'petroleum', 'calibrations.json')
 if os.path.exists(cal_path):
     with open(cal_path) as f:
@@ -280,7 +282,7 @@ if os.path.exists(cal_path):
     print('='*70)
     print(f'CALIBRATION SUMMARY ({len(cals)} days)')
     print('='*70)
-    h_keys = ['H_whittle','H_log_qv','H_seg_sig','H_dfa','H_rs','H_variogram','H_gph']
+    h_keys = ['H_dfa','H_rs','H_variogram','H_gph']
     print('  H estimator comparison (all calibration days):')
     print(f'    {\"Estimator\":15s} {\"mean\":>8s} {\"std\":>8s} {\"5%\":>8s} {\"95%\":>8s} {\"count\":>6s}')
     print(f'    {\"-\"*55}')

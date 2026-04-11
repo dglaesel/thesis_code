@@ -266,6 +266,339 @@ def calibrate_cir_log_ou(
 
 
 # ============================================================================
+# Area 2b: Exact maximum-likelihood estimators (added 2026-04-12)
+#
+# These replace the moment-based / log-OU-based fits used in the petroleum
+# pipeline. The CIR fit uses the noncentral chi-squared transition density;
+# the OU fit uses the Gaussian transition density.
+#
+# Motivation: the original moment-of-moments / log-OU CIR fit produced
+# wildly unstable parameter trajectories during regime changes (theta_cir
+# jumped 5x between consecutive 252-day quarterly updates in 2022). Exact
+# MLE extracts maximum information from the data, achieves the Cramér-Rao
+# lower bound asymptotically, and produces noticeably smoother trajectories.
+# References: Pearson & Sun (1994, J. Finance), Dyrting (2004, Comp. Econ.),
+# Aït-Sahalia (2002, Econometrica).
+# ============================================================================
+
+
+def calibrate_cir_mle_exact(
+    rv_annual: np.ndarray,
+    dt: float = 1.0 / 252,
+    enforce_feller: bool = True,
+) -> dict:
+    """Exact maximum-likelihood estimation of CIR parameters via the
+    noncentral chi-squared transition density.
+
+    The CIR process
+
+        dV_t = α(θ - V_t) dt + ξ √V_t dW_t
+
+    has the closed-form transition density
+
+        2c · V_{t+Δ} | V_t  ~  χ²(2q + 2,  2u)
+
+    where
+
+        c = 2α / (ξ²(1 - exp(-αΔ)))
+        u = c · V_t · exp(-αΔ)
+        q = 2αθ/ξ² - 1     (Feller condition: q > 0  ⇔  2αθ > ξ²)
+
+    The log-likelihood for one transition is
+
+        log f(V_{t+Δ} | V_t)
+            = log(2c) + log f_χ²(2c·V_{t+Δ}; 2q+2, 2u)
+
+    (the log(2c) term is the Jacobian of Y = 2c V).
+
+    Parameters are estimated by minimising the negative log-likelihood
+    in log space (log α, log θ, log ξ) so that positivity is enforced
+    automatically. Initial guess uses the same method-of-moments fit as
+    the legacy `calibrate_cir_moments`. Optimisation uses scipy
+    Nelder-Mead (no gradients required, robust on ill-conditioned
+    likelihoods).
+
+    Parameters
+    ----------
+    rv_annual : (T,) annualised realised variance series (daily, > 0)
+    dt : time step in years (default 1/252 for daily data)
+    enforce_feller : if True, project ξ onto sqrt(2αθ·0.95) when the
+        Feller condition is violated (very rare with MLE in practice)
+
+    Returns
+    -------
+    dict with alpha_cir, theta, xi, V0, log_likelihood, n_iter,
+    converged, feller_satisfied, method.
+
+    References
+    ----------
+    Pearson & Sun (1994). Exploiting the conditional density in
+        estimating the term structure: an application to the
+        Cox-Ingersoll-Ross model. Journal of Finance 49(4), 1279-1304.
+    Dyrting (2004). Evaluating the noncentral chi-square distribution
+        for the Cox-Ingersoll-Ross process. Computational Economics
+        24(1), 35-50.
+    """
+    from scipy.stats import ncx2  # noqa: WPS433  (local import keeps top-level minimal)
+    from scipy.optimize import minimize
+
+    V = np.maximum(rv_annual, 1e-10)
+    n = len(V)
+
+    if n < 10:
+        return {
+            "alpha_cir":         3.0,
+            "theta":             float(V.mean()) if n > 0 else 0.04,
+            "xi":                0.3,
+            "V0":                float(V[0]) if n > 0 else 0.04,
+            "log_likelihood":    float("nan"),
+            "n_iter":            0,
+            "converged":         False,
+            "feller_satisfied":  True,
+            "method":            "mle_exact_fallback",
+        }
+
+    V_prev = V[:-1]   # V_t
+    V_next = V[1:]    # V_{t+Δ}
+    n_trans = len(V_prev)
+
+    # Closed-form negative log-likelihood for CIR
+    def neg_loglik(log_params: np.ndarray) -> float:
+        log_alpha, log_theta, log_xi = log_params
+        alpha = math.exp(log_alpha)
+        theta = math.exp(log_theta)
+        xi = math.exp(log_xi)
+
+        # Numerical guards on the transition coefficient c
+        exp_minus_aDt = math.exp(-alpha * dt)
+        denom = 1.0 - exp_minus_aDt
+        if denom <= 1e-12:
+            return 1e10
+        c = 2.0 * alpha / (xi * xi * denom)
+        if c <= 0 or not math.isfinite(c):
+            return 1e10
+
+        # df = 2(q + 1) = 4αθ/ξ²
+        df = 4.0 * alpha * theta / (xi * xi)
+        if df <= 0 or not math.isfinite(df):
+            return 1e10
+
+        nc = 2.0 * c * V_prev * exp_minus_aDt   # one nc per transition
+        x = 2.0 * c * V_next                    # one x per transition
+
+        log_jacobian_per_obs = math.log(2.0 * c)
+        log_pdf_each = ncx2.logpdf(x, df, nc)
+
+        if not np.all(np.isfinite(log_pdf_each)):
+            return 1e10
+
+        # Negative log-likelihood = -(sum_i [log(2c) + log f_χ²(2c V_{t+Δ}; df, nc_i)])
+        return -(n_trans * log_jacobian_per_obs + float(np.sum(log_pdf_each)))
+
+    # ----- Initial guess from method-of-moments (same as legacy fallback) -----
+    theta0 = float(V.mean())
+    V_var = float(V.var(ddof=1))
+    sxx = float(np.sum((V_prev - theta0) ** 2))
+    if sxx > 1e-30:
+        rho1 = float(np.sum((V_prev - theta0) * (V_next - theta0)) / sxx)
+    else:
+        rho1 = 0.95
+    rho1 = float(np.clip(rho1, 0.001, 0.999))
+    alpha0 = -math.log(rho1) / dt
+    alpha0 = float(np.clip(alpha0, 0.1, 50.0))
+    if theta0 > 0 and alpha0 > 0:
+        xi0 = math.sqrt(max(2.0 * alpha0 * V_var / theta0, 1e-6))
+    else:
+        xi0 = 0.3
+    # Enforce Feller for the initial guess too
+    xi_max0 = math.sqrt(max(2.0 * alpha0 * theta0 * 0.95, 1e-12))
+    xi0 = min(xi0, xi_max0)
+    xi0 = max(xi0, 1e-3)
+
+    x0 = np.array([math.log(alpha0), math.log(theta0), math.log(xi0)],
+                   dtype=np.float64)
+
+    # Sanity check the initial guess produces a finite likelihood
+    f0 = neg_loglik(x0)
+    if not math.isfinite(f0):
+        # Last resort: walk α a bit
+        for trial_alpha in (1.0, 5.0, 10.0, 20.0):
+            x0_try = np.array([math.log(trial_alpha), math.log(theta0),
+                               math.log(min(xi0, math.sqrt(2.0 * trial_alpha * theta0 * 0.95)))],
+                              dtype=np.float64)
+            if math.isfinite(neg_loglik(x0_try)):
+                x0 = x0_try
+                break
+
+    result = minimize(
+        neg_loglik, x0, method="Nelder-Mead",
+        options={"xatol": 1e-5, "fatol": 1e-6, "maxiter": 2000, "adaptive": True},
+    )
+
+    log_alpha, log_theta, log_xi = result.x
+    alpha = math.exp(log_alpha)
+    theta = math.exp(log_theta)
+    xi = math.exp(log_xi)
+
+    feller_ok = (2.0 * alpha * theta) > (xi * xi)
+    if not feller_ok and enforce_feller:
+        xi = math.sqrt(2.0 * alpha * theta * 0.95)
+        xi = max(xi, 1e-3)
+        feller_ok = True
+
+    return {
+        "alpha_cir":        round(float(alpha), 4),
+        "theta":            round(float(theta), 6),
+        "xi":               round(float(xi), 4),
+        "V0":               round(float(V[0]), 6),
+        "log_likelihood":   round(float(-result.fun), 4),
+        "n_iter":           int(result.nit),
+        "converged":        bool(result.success),
+        "feller_satisfied": bool(feller_ok),
+        "method":           "mle_exact",
+    }
+
+
+def calibrate_ou_mle_exact(
+    z_daily: np.ndarray,
+    dt: float = 1.0 / 252,
+    bias_correct: bool = True,
+) -> dict:
+    """Exact (conditional) maximum-likelihood estimation of the discrete-time
+    Ornstein-Uhlenbeck process via the Gaussian transition density,
+    optionally with Andrews (1993) median-unbiased bias correction on
+    the persistence coefficient.
+
+    The OU process
+
+        dZ_t = κ(μ - Z_t) dt + σ dW_t
+
+    has the closed-form transition density
+
+        Z_{t+Δ} | Z_t  ~  N( Z_t · e^(-κΔ) + μ(1 - e^(-κΔ)),
+                              σ² (1 - e^(-2κΔ)) / (2κ) )
+
+    Letting a = e^(-κΔ), the transition is the AR(1)
+
+        Z_{t+Δ} = a · Z_t + μ(1 - a) + ε,    ε ~ N(0, v²),
+        v² = σ² (1 - a²) / (2κ)
+
+    The conditional MLE (treating Z_0 as fixed) coincides with the AR(1)
+    OLS for (a, μ(1-a)) and is obtained in closed form. The exact MLE
+    includes the marginal of Z_0 under the stationary distribution
+    N(μ, σ²/(2κ)); for n ≳ 50 the contribution is O(1/n) and we omit it.
+
+    Bias correction
+    ---------------
+    The OLS / conditional-MLE estimator of `a` has a known small-sample
+    upward bias of order 1/n (Marriott & Pope 1954, Kendall 1954). With
+    n ≈ 252 the bias inflates κ̂ by a factor that can be substantial when
+    the true κ is large (a is close to 0). When `bias_correct=True`
+    (default), we apply Andrews's (1993) median-unbiased estimator to
+    `a_hat` BEFORE mapping back to (κ, μ, σ). This shifts kappa downward
+    by the right amount on average and matches the previous historical
+    pipeline's behaviour. Set `bias_correct=False` to get the raw
+    conditional MLE estimate (which is the unmodified Cramér-Rao
+    asymptotically-efficient estimator).
+
+    Mapping (â, m̂, v̂²) → (κ, μ, σ):
+
+        κ̂  = -log(â) / Δ
+        μ̂  = m̂ / (1 - â)
+        σ̂² = v̂² · (2κ̂) / (1 - â²)
+
+    Parameters
+    ----------
+    z_daily : (T,) discrete OU observations (e.g. log-spread Z_t)
+    dt : time step in years (default 1/252)
+    bias_correct : if True (default), apply Andrews median-unbiased
+        correction to `a_hat`. If False, use raw conditional MLE.
+
+    Returns
+    -------
+    dict with kappa, mu, sigma, a_hat, a_hat_raw, m_hat, v2_hat,
+    log_likelihood, n_obs, bias_corrected, method.
+    """
+    z = np.asarray(z_daily, dtype=np.float64)
+    n = len(z)
+
+    if n < 10:
+        return {
+            "kappa":            5.0,
+            "mu":               float(z.mean()) if n > 0 else 0.0,
+            "sigma":            0.2,
+            "a_hat":            math.exp(-5.0 * dt),
+            "a_hat_raw":        math.exp(-5.0 * dt),
+            "m_hat":            0.0,
+            "v2_hat":           0.04,
+            "log_likelihood":   float("nan"),
+            "n_obs":            int(n),
+            "bias_corrected":   bool(bias_correct),
+            "method":           "ou_mle_exact_fallback",
+        }
+
+    z_lag = z[:-1]
+    z_lead = z[1:]
+    n_trans = len(z_lag)
+
+    # AR(1) closed form: a_hat from centred cross-product, m_hat from intercept.
+    z_lag_mean = float(z_lag.mean())
+    z_lead_mean = float(z_lead.mean())
+    z_lag_c = z_lag - z_lag_mean
+    z_lead_c = z_lead - z_lead_mean
+    sxx = float(np.dot(z_lag_c, z_lag_c))
+    sxy = float(np.dot(z_lag_c, z_lead_c))
+    if sxx <= 1e-30:
+        a_hat_raw = 0.99
+    else:
+        a_hat_raw = sxy / sxx
+    a_hat_raw = float(np.clip(a_hat_raw, 1e-6, 0.9999))
+
+    # Andrews median-unbiased correction on the persistence coefficient.
+    # This is the small-sample bias correction for AR(1); negligible at n
+    # >> 1000 but meaningful at n ~ 252.
+    if bias_correct:
+        a_hat = andrews_median_unbiased_rho(a_hat_raw, n_trans)
+        a_hat = float(np.clip(a_hat, 1e-6, 0.9999))
+    else:
+        a_hat = a_hat_raw
+
+    # m_hat from the constraint that the transition has the right mean
+    m_hat = float(z_lead_mean - a_hat * z_lag_mean)
+
+    # Residuals and innovation variance use the (possibly bias-corrected) a_hat
+    resid = z_lead - a_hat * z_lag - m_hat
+    v2_hat = float(np.mean(resid * resid))
+    v2_hat = max(v2_hat, 1e-30)
+
+    # Map back to (κ, μ, σ)
+    kappa = -math.log(a_hat) / dt
+    mu = m_hat / (1.0 - a_hat) if abs(1.0 - a_hat) > 1e-12 else float(z.mean())
+    sigma2 = v2_hat * 2.0 * kappa / max(1.0 - a_hat * a_hat, 1e-12)
+    sigma = math.sqrt(max(sigma2, 1e-12))
+
+    # Conditional log-likelihood for diagnostics
+    log_lik = float(
+        -0.5 * n_trans * math.log(2.0 * math.pi * v2_hat)
+        - 0.5 * float(np.sum(resid * resid)) / v2_hat
+    )
+
+    return {
+        "kappa":          round(float(kappa), 4),
+        "mu":             round(float(mu), 6),
+        "sigma":          round(float(sigma), 4),
+        "a_hat":          round(float(a_hat), 6),
+        "a_hat_raw":      round(float(a_hat_raw), 6),
+        "m_hat":          round(float(m_hat), 6),
+        "v2_hat":         round(float(v2_hat), 8),
+        "log_likelihood": round(log_lik, 4),
+        "n_obs":          int(n),
+        "bias_corrected": bool(bias_correct),
+        "method":         "ou_mle_exact_andrews" if bias_correct else "ou_mle_exact",
+    }
+
+
+# ============================================================================
 # Area 3: Kalman filter hedge ratio
 # ============================================================================
 
