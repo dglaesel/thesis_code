@@ -407,14 +407,25 @@ import subprocess
 plan = json.load(open(sys.argv[1]))
 rerun_sbatch = sys.argv[2]
 job_ids = []
+# Stagger the start times by 45 s per job using --begin=now+N. This is the
+# Option C defense against the same-node python startup race: even if SLURM
+# bin-packs multiple reruns onto one node, their python startups are spaced
+# 45 s apart and never collide on the numpy/iisignature import race window.
+# Combined with PYTHONDONTWRITEBYTECODE=1 inside the sbatch (Option A) this
+# makes --exclusive unnecessary.
+STAGGER_SECONDS = 45
+job_index = 0
 for kind in ("missing", "corrupt"):
     for r in plan[kind]:
         idx = r["idx"]
         h = r["h"]
         seed = r["seed"]
+        begin_offset = job_index * STAGGER_SECONDS
+        job_index += 1
         cmd = [
             "sbatch", "--parsable",
             f"--job-name=eqr-gp{idx}-s{seed}",
+            f"--begin=now+{begin_offset}",
             f"--export=ALL,IDX={idx},H={h:.6f},SEED={seed}",
             rerun_sbatch,
         ]
@@ -425,7 +436,7 @@ for kind in ("missing", "corrupt"):
             sys.exit(3)
         job_id = result.stdout.strip()
         job_ids.append(job_id)
-        print(f"  gp_{idx} seed_{seed}  ->  job {job_id}", file=sys.stderr)
+        print(f"  gp_{idx} seed_{seed}  ->  job {job_id}  (begin=now+{begin_offset}s)", file=sys.stderr)
 print(":".join(job_ids))
 PYEOF
 )

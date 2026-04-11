@@ -10,6 +10,23 @@
 #SBATCH --output=results/slurm/lstm_t1_%A_%a.out
 #SBATCH --error=results/slurm/lstm_t1_%A_%a.err
 
+# Same-node startup race history (2026-04-10 to 2026-04-11):
+# Multiple python processes starting simultaneously on the same node hang
+# during numpy/iisignature import (race on /pfs/work9 .pyc cache writes
+# and/or first-import C-extension setup). Observed as 4 LSTM array tasks
+# of 3904834 (10/16/17/18) landing on uc3n059 with CPU=0, banner only,
+# for HOURS — same signature as the equities precompute incidents.
+#
+# Defense applied here = OPTION A + OPTION C combined (no --exclusive):
+#   A) PYTHONDONTWRITEBYTECODE=1 (set below) disables .pyc writes to the
+#      shared filesystem, eliminating the most likely race source.
+#   C) sleep $((SLURM_ARRAY_TASK_ID * 15)) below the env exports gives
+#      each task a unique startup offset (0..360 s across 25 tasks), so
+#      even if two tasks land on the same node their python startups are
+#      spaced ~15 s apart and never collide on the same race window.
+# Combined cost: max ~6 minutes of stagger over a multi-hour job, no
+# extra CPU. If A+C ever fails, fall back to #SBATCH --exclusive.
+
 # LSTM benchmark for Tier 1.
 # Reads SAME pool_Z_fp32.npy as sig policies (run_id 20260224_123331).
 # Standalone script — no dependency on TrainConfig/PolicyTrainer.
@@ -29,6 +46,12 @@ export OMP_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1
 export NUMEXPR_NUM_THREADS=1
+# Disable .pyc writes — eliminates the __pycache__ write race on Lustre.
+export PYTHONDONTWRITEBYTECODE=1
+
+# Stagger startup so two tasks on the same node never race on python
+# import (15 s per task index = 0..360 s across 25 tasks).
+sleep $((SLURM_ARRAY_TASK_ID * 15))
 
 TASKLIST="config/tier1_lstm_tasklist.txt"
 FEATURE_RUN_ID="20260224_123331"
@@ -65,6 +88,13 @@ echo "============================================"
 if [ ! -f "${FEAT_DIR}/pool_Z_fp32.npy" ]; then
   echo "ERROR: ${FEAT_DIR}/pool_Z_fp32.npy not found"
   exit 1
+fi
+
+# Skip if this task already has a summary.json (from a previous run).
+# Idempotent: re-running the array safely no-ops the already-finished tasks.
+if [ -f "${RUN_DIR}/summary.json" ]; then
+  echo "[lstm-t1] H=${H} seed=${SEED} already complete (summary.json exists), skipping"
+  exit 0
 fi
 
 python scripts/lstm_train.py \

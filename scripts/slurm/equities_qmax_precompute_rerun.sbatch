@@ -6,19 +6,25 @@
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=16G
 #SBATCH --time=01:00:00
-#SBATCH --exclude=uc3n002
 #SBATCH --output=results/slurm/eqm_pre_rerun_%j.out
 #SBATCH --error=results/slurm/eqm_pre_rerun_%j.err
 
-# NOTE on --exclude=uc3n002:
-# The original 3904830 array job had 3 simultaneous gp_000 tasks land on
-# uc3n002 and hang at startup with CPU=0 for 2 hours, ultimately leaving the
-# feature directory with mixed-mtime files from two different runs. When the
-# auto-repair orchestrator submitted 3 fresh reruns (3906553/4/5) as separate
-# sbatch jobs to get them onto different nodes, SLURM bin-packed all three
-# back onto uc3n002 anyway because it had the most free slots. Excluding the
-# suspect node forces SLURM to pick a different allocation. If uc3n002 turns
-# out to be fine, the cost is one less node available — minimal impact.
+# Same-node startup race history (2026-04-10 to 2026-04-11):
+# Multiple python processes starting simultaneously on the same node hang
+# during numpy/iisignature import (race on /pfs/work9 .pyc cache writes
+# and/or first-import C-extension setup). Observed 4+ times across 3
+# different nodes (uc3n002, uc3n005, uc3n059). Signature: bash banner
+# present, NO python output, file not growing, CPU=0 for hours.
+#
+# Defense applied here = OPTION A + OPTION C combined:
+#   A) PYTHONDONTWRITEBYTECODE=1 (set below) disables .pyc writes to the
+#      shared filesystem, eliminating the most likely race source.
+#   B) The auto_repair_equities_precompute.sh orchestrator submits each
+#      one-shot rerun with --begin=now+45*N so SLURM cannot start two
+#      reruns at the same instant. The temporal stagger gives the first
+#      task time to clear its python startup before the next one begins.
+# Combined cost: ~2 lines, no extra CPU. If A+C ever fails, fall back to
+# #SBATCH --exclusive (whole node per job).
 
 # Equities Q-MAX precompute - one-shot rerun for a SINGLE (gp_idx, seed) task.
 #
@@ -58,6 +64,11 @@ export OMP_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1
 export NUMEXPR_NUM_THREADS=1
+# Disable .pyc writes — eliminates the __pycache__ write race on Lustre
+# that causes simultaneous python startups to deadlock on /pfs/work9.
+# Combined with the orchestrator's --begin temporal stagger, this is the
+# A+C defense against the same-node startup race (see header comment).
+export PYTHONDONTWRITEBYTECODE=1
 
 # Validate required env vars
 if [ -z "${IDX:-}" ] || [ -z "${H:-}" ] || [ -z "${SEED:-}" ]; then

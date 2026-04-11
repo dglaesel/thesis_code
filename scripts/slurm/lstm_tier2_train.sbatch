@@ -10,6 +10,11 @@
 #SBATCH --output=results/slurm/lstm_t2_%A_%a.out
 #SBATCH --error=results/slurm/lstm_t2_%A_%a.err
 
+# Same A+C defense as lstm_tier1_train.sbatch — see that file's header
+# for the full incident history. Briefly: PYTHONDONTWRITEBYTECODE=1 to
+# kill the .pyc race + 15 s/task stagger sleep so simultaneous python
+# startups on the same node don't collide on the import race.
+
 # LSTM benchmark for Tier 2 (ESTAR + CIR).
 # Reads SAME pool_Z_fp32.npy as sig policies (run_id 20260301_141024).
 # Standalone script — no dependency on TrainConfig/PolicyTrainer.
@@ -29,6 +34,12 @@ export OMP_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1
 export NUMEXPR_NUM_THREADS=1
+# Disable .pyc writes — eliminates the __pycache__ write race on Lustre.
+export PYTHONDONTWRITEBYTECODE=1
+
+# Stagger startup so two tasks on the same node never race on python
+# import (15 s per task index = 0..360 s across 25 tasks).
+sleep $((SLURM_ARRAY_TASK_ID * 15))
 
 TASKLIST="config/tier2_lstm_tasklist.txt"
 FEATURE_RUN_ID="20260301_141024"
@@ -65,6 +76,13 @@ echo "============================================"
 if [ ! -f "${FEAT_DIR}/pool_Z_fp32.npy" ]; then
   echo "ERROR: ${FEAT_DIR}/pool_Z_fp32.npy not found"
   exit 1
+fi
+
+# Skip if this task already has a summary.json (from a previous run).
+# Idempotent: re-running the array safely no-ops the already-finished tasks.
+if [ -f "${RUN_DIR}/summary.json" ]; then
+  echo "[lstm-t2] H=${H} seed=${SEED} already complete (summary.json exists), skipping"
+  exit 0
 fi
 
 python scripts/lstm_train.py \
