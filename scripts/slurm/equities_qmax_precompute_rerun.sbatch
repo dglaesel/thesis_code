@@ -5,9 +5,16 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=16G
-#SBATCH --time=01:00:00
+#SBATCH --time=04:00:00
 #SBATCH --output=results/slurm/eqm_pre_rerun_%j.out
 #SBATCH --error=results/slurm/eqm_pre_rerun_%j.err
+
+# Walltime history: was 1h, bumped to 4h on 2026-04-11 after observing
+# that Lustre stalls on python startup can take 1-3 hours before the
+# process unblocks (LSTM tasks 10/16/17 finished in 4h/2h24/2h15 with
+# only 1h15 of actual CPU time each — the rest was blocked I/O).
+# A successful unstuck task finishes in ~18 min, so 4h gives ~3.5 h of
+# stall headroom which covers every observed stall so far.
 
 # Same-node startup race history (2026-04-10 to 2026-04-11):
 # Multiple python processes starting simultaneously on the same node hang
@@ -36,8 +43,9 @@
 #
 # Differences from equities_qmax_precompute.sbatch:
 #   - No --array; one task per job submission.
-#   - Walltime 1h (vs 2h). Successful tasks finish in ~18 min, this gives
-#     ~3x headroom and surfaces a hang in 1h instead of 2h.
+#   - Walltime 4h (vs 2h). Successful unstuck tasks finish in ~18 min,
+#     so 4h gives ~3.5h of stall headroom for the Lustre slowdown that
+#     blocks python startup intermittently (see header comment above).
 #   - Output names use eqm_pre_rerun_%j.* so they don't collide with the
 #     original eqm_pre_* logs in results/slurm/.
 #   - Reads IDX/H/SEED from env vars instead of a tasklist line.
