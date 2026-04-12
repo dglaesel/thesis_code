@@ -5,8 +5,9 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=8G
-#SBATCH --time=24:00:00
+#SBATCH --time=01:00:00
 #SBATCH --array=0-149%75
+#SBATCH --exclude=uc3n001
 #SBATCH --output=results/slurm/pt_qm_%A_%a.out
 #SBATCH --error=results/slurm/pt_qm_%A_%a.err
 
