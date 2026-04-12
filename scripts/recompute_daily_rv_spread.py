@@ -81,7 +81,21 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from historical_data import compute_daily_spread_rv, compute_block_spread_rv
+# Lazy import — historical_data.py imports torch at module level, which
+# can hang on Lustre-congested nodes. Import only when needed inside the
+# functions that use it.
+compute_daily_spread_rv = None  # populated lazily
+compute_block_spread_rv = None  # populated lazily
+
+def _lazy_import():
+    global compute_daily_spread_rv, compute_block_spread_rv
+    if compute_daily_spread_rv is None:
+        from historical_data import (
+            compute_daily_spread_rv as _cds,
+            compute_block_spread_rv as _cbs,
+        )
+        compute_daily_spread_rv = _cds
+        compute_block_spread_rv = _cbs
 
 
 # ===========================================================================
@@ -110,6 +124,8 @@ def recompute_petroleum_spread_rv(
     the day). Bars on dates that predate the first calibration are
     dropped (no beta available).
     """
+    _lazy_import()
+
     print()
     print("=" * 70)
     print(" PETROLEUM spread-RV recompute")
@@ -302,6 +318,8 @@ def recompute_equities_spread_rv(
     Computes spread RV using the per-day Kalman beta from the existing
     equities calibrations.json.
     """
+    _lazy_import()
+
     print()
     print("=" * 70)
     print(f" EQUITIES spread-RV recompute (pair={pair})")
