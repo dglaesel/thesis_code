@@ -44,7 +44,9 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--phi", type=float, default=0.02)
     p.add_argument("--eta", type=float, default=0.0)
     p.add_argument("--c", type=float, default=0.002)
-    p.add_argument("--v-bar", type=float, default=5.0)
+    p.add_argument("--v-bar", type=float, default=None,
+                    help="Max trading rate. If omitted, auto-computed from H "
+                         "via v_bar_from_H (matching the signature policy).")
     p.add_argument("--Q0", type=float, default=0.0)
     p.add_argument("--num-epochs", type=int, default=500)
     p.add_argument("--batch-size", type=int, default=4096)
@@ -100,6 +102,15 @@ def _eval_on_indices(policy, Z_mm, indices, params, batch_size, device):
 def main():
     args = _parse_args()
     t0 = time.time()
+
+    # Auto-compute v_bar from H if not explicitly set (matches sig policy)
+    if args.v_bar is None:
+        from src.variance_matching import v_bar_from_H
+        args.v_bar = v_bar_from_H(args.H, kappa0=5.0, sigma_min=0.2,
+                                   eta=0.001, phi=args.phi)
+        print(f"[lstm_train] v_bar auto-computed from H={args.H}: {args.v_bar:.2f}")
+    else:
+        print(f"[lstm_train] v_bar override: {args.v_bar:.2f}")
 
     # Params — only the fields rollout_recurrent actually uses
     params = Phase2Params(
