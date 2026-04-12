@@ -174,6 +174,103 @@ def compute_realized_variance(
     return rv
 
 
+# ---------------------------------------------------------------------------
+# Two-Scale Realized Variance (Zhang, Mykland & Aït-Sahalia, JASA 2005).
+# Used by the calibration data prep to denoise daily realized variance
+# before it feeds into the CIR exact MLE.
+# ---------------------------------------------------------------------------
+def compute_daily_tsrv(
+    log_returns: np.ndarray,
+    K: int = 5,
+) -> float:
+    """Two-Scale Realized Variance for one trading day's intraday returns.
+
+    Microstructure noise inflates the standard sum-of-squared-returns
+    realized variance estimator: each squared return contains a noise
+    contribution that does NOT vanish as the sampling frequency
+    increases. Zhang, Mykland & Aït-Sahalia (2005) show that combining
+    RV computed at TWO sampling frequencies (a "fast" all-bars scale and
+    a "slow" subsampled scale) yields a noise-corrected estimator that
+    is consistent for the integrated variance:
+
+        TSRV = (1/K) Σ_k RV_slow^(k)  −  (n_bar / n) · RV_fast
+
+    where:
+        n           = number of intraday returns
+        RV_fast     = Σ r_i² over all returns (the noisy estimator)
+        RV_slow^(k) = RV computed on the k-th subsample of every K-th return
+                      (k = 0, 1, ..., K−1)
+        n_bar       = (n − K + 1) / K = average number of returns per subsample
+        K           = number of subsample grids (typical K = 3–10 depending on n)
+
+    The first term is an average over K subsampled grids — the "slow scale"
+    where the noise gets diluted. The second term is the bias correction:
+    the slow-scale RV is biased upward by `n_bar/n × E[RV_fast]` because the
+    additional subsample noise gets averaged in. Subtracting this gives an
+    unbiased estimator of the true integrated variance.
+
+    Choosing K
+    ----------
+    Zhang-Mykland-Aït-Sahalia recommend K such that K ≈ c · n^(2/3) where c
+    is a constant determined by the noise-to-signal ratio. For petroleum
+    5-min returns over a 7h NYMEX day session (~80-90 returns/day), and
+    equities 5-min returns over a 6.5h US equity session (~78 returns/day),
+    n^(2/3) ≈ 18-20, so K=5 is a reasonable default. Larger K reduces noise
+    bias more aggressively but loses statistical efficiency. Set K via the
+    function arg to override.
+
+    Parameters
+    ----------
+    log_returns : (n,) array of intraday log returns for ONE trading day.
+        Must be NaN-free; the caller is responsible for filtering.
+    K : int (default 5)
+        Number of subsample grids.
+
+    Returns
+    -------
+    Two-Scale Realized Variance estimate (float, ≥ 0).
+
+    References
+    ----------
+    Zhang, L., Mykland, P. A., & Aït-Sahalia, Y. (2005). A tale of two
+    time scales: determining integrated volatility with noisy
+    high-frequency data. Journal of the American Statistical Association
+    100(472), 1394-1411.
+    """
+    r = np.asarray(log_returns, dtype=np.float64)
+    n = len(r)
+
+    # Fall back to plain RV when there are too few observations to subsample
+    if n < 2 * K:
+        return float(np.sum(r * r))
+
+    # Fast scale: sum of all squared returns (the noisy estimator)
+    rv_fast = float(np.sum(r * r))
+
+    # Slow scale: average RV over K offset subsamples.
+    # We need NON-OVERLAPPING price increments at the slower frequency, so
+    # reconstruct cumulative log-prices and take every-K-th increment.
+    log_prices = np.concatenate([[0.0], np.cumsum(r)])  # length n + 1
+
+    rv_slow_sum = 0.0
+    for k in range(K):
+        slow_prices = log_prices[k::K]
+        if len(slow_prices) < 2:
+            continue
+        slow_returns = np.diff(slow_prices)
+        rv_slow_sum += float(np.sum(slow_returns * slow_returns))
+    rv_slow_avg = rv_slow_sum / K
+
+    # Bias correction: subtract n_bar/n × RV_fast
+    n_bar = (n - K + 1) / K
+    tsrv = rv_slow_avg - (n_bar / n) * rv_fast
+
+    # TSRV can be slightly negative on degenerate days (very few returns,
+    # extreme noise, or near-zero true variance). Floor at 0 — the
+    # downstream CIR estimator will treat 0 as the lower bound.
+    return float(max(tsrv, 0.0))
+
+
 def calibrate_cir_mle(
     rv_series: np.ndarray,
     dt: float = 1.0 / 252,
