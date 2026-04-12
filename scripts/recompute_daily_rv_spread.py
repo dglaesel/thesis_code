@@ -231,6 +231,11 @@ def recompute_petroleum_spread_rv(
     # auto-detects rv_spread_5d and switches dt = 5/252.
     print()
     print("  computing rv_spread_5d (non-overlapping 5-day blocks)...")
+    # Drop stale block columns from a previous run so the merge doesn't
+    # create suffixed duplicates (rv_spread_5d_x / _y).
+    for _stale in ("rv_spread_5d", "n_days_5d"):
+        if _stale in merged_rv.columns:
+            merged_rv = merged_rv.drop(columns=[_stale])
     block_df = compute_block_spread_rv(
         merged_rv, rv_col="rv_spread", date_col="trading_date",
         block_size=5, min_days_per_block=4,
@@ -454,6 +459,11 @@ def recompute_equities_spread_rv(
     # "trading_date" like petroleum).
     print()
     print("  computing rv_spread_5d (non-overlapping 5-day blocks)...")
+    # Drop stale block columns from a previous run so the merge doesn't
+    # create suffixed duplicates (rv_spread_5d_x / _y).
+    for _stale in ("rv_spread_5d", "n_days_5d"):
+        if _stale in merged_rv.columns:
+            merged_rv = merged_rv.drop(columns=[_stale])
     block_df = compute_block_spread_rv(
         merged_rv, rv_col="rv_spread", date_col="date",
         block_size=5, min_days_per_block=4,
