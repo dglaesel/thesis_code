@@ -691,7 +691,7 @@ def calibrate_pair(
             "H_gph":       round(H_gph_val, 4) if np.isfinite(H_gph_val) else None,
             # Kappa (backward compatible + new structural fields)
             "kappa0": round(kappa0, 4),
-            "kappa0_structural": round(kappa0, 4) if kappa0_method == "andrews" else None,
+            "kappa0_structural": round(kappa0, 4) if kappa0_method == "ou_mle_exact" else None,
             "kappa0_uncorrected": round(kappa0_uncorrected, 4),
             "kappa0_method": kappa0_method,
             "rho_ols": round(rho_ols, 6),
