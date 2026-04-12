@@ -362,7 +362,8 @@ def recompute_equities_spread_rv(
         )
 
     print(f"  reading pre-computed 15-min aligned bars: {aligned_path}")
-    aligned = pd.read_csv(aligned_path, parse_dates=["timestamp"])
+    aligned = pd.read_csv(aligned_path)
+    aligned["timestamp"] = pd.to_datetime(aligned["timestamp"], utc=True)
     print(f"    {len(aligned):,} synchronized 15-min bars")
 
     # Compute log returns from close prices
