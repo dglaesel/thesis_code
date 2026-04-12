@@ -655,7 +655,7 @@ def evaluate_bank_walk_forward(
     N: int = 4,
     windows: list[int] | None = None,
     overlay_name: str = "none",
-    oos_start_date: str = "2018-01-01",
+    oos_start_date: str = "2021-01-01",
 ) -> dict:
     """Chained walk-forward evaluation with daily recalibration within episodes.
 
@@ -861,7 +861,7 @@ def main():
     parser.add_argument("--overlay", type=str, default="all",
                         choices=list(OVERLAYS.keys()) + ["all"],
                         help="Risk overlay variant(s).")
-    parser.add_argument("--oos-start", type=str, default="2018-01-01",
+    parser.add_argument("--oos-start", type=str, default="2021-01-01",
                         help="OOS period start date.")
     parser.add_argument("--output-dir", type=str, default=None,
                         help="If set, write output JSONs here instead of results-dir/pair-name.")

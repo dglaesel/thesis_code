@@ -321,7 +321,7 @@ def run_experiment(data_dir: str, out_dir: str, pair_name: str = "petroleum"):
     print(f"  Spread RV days: {spread_rv_df['rv'].notna().sum()}")
 
     # --- Estimate H on full IS spread (for H-correction) ---
-    is_dates = sorted(d for d in df["date"].unique() if str(d) < "2018-01-01")
+    is_dates = sorted(d for d in df["date"].unique() if str(d) < "2021-01-01")
     is_mask = df["date"].isin(is_dates[-252:])
     spread_is = np.log(df.loc[is_mask, f"close_{name_a}"].values) - \
                 beta * np.log(df.loc[is_mask, f"close_{name_b}"].values)

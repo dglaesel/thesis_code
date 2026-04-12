@@ -88,7 +88,7 @@ def _load_petroleum(data_dir: str, results_dir: str, freq: str):
     if isinstance(cals, dict):
         cals = cals.get("calibrations", cals)
 
-    return lp_a, lp_b, dates, cals, "2018-01-01"
+    return lp_a, lp_b, dates, cals, "2021-01-01"
 
 
 def _load_equities(data_dir: str, results_dir: str, pair_name: str, freq: str):

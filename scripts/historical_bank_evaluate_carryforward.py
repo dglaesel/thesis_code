@@ -349,7 +349,7 @@ def main():
     parser.add_argument("--seeds", type=str, default="0,1,2")
     parser.add_argument("--overlay", type=str, default="all",
                         choices=list(OVERLAYS.keys()) + ["all"])
-    parser.add_argument("--oos-start", type=str, default="2018-01-01")
+    parser.add_argument("--oos-start", type=str, default="2021-01-01")
     parser.add_argument("--run-id-prefix", type=str, default="hist_bank_gp",
                         help="Run ID prefix for policy dirs.")
     parser.add_argument("--liquidation-run-id-prefix", type=str, default="hist_bank_gp",

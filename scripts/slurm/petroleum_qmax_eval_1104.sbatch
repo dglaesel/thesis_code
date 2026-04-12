@@ -74,7 +74,7 @@ python scripts/run_eval_1104.py \
     --seeds 0,1,2 \
     --run-id-prefix petro_qm_gp \
     --feature-id-prefix petro_qm_gp \
-    --oos-start 2018-01-01 \
+    --oos-start 2021-01-01 \
     --output-dir "${OUTPUT_DIR}" \
     --modes both
 

@@ -35,7 +35,7 @@ class AssetConfig:
     cal_subdir: str                       # relative to results_dir
     contract_size: float                  # 42000 petroleum, 100 equities
     trading_cost: float                   # proportional cost c
-    oos_start: str = "2018-01-01"         # OOS period start date
+    oos_start: str = "2021-01-01"         # OOS period start date
     dollar_per_unit_override: Optional[float] = None  # if set, skip price-based derivation
     windows_bars: tuple[int, ...] = (5, 20, 50)  # signature windows in bars
 
@@ -56,7 +56,7 @@ class AssetConfig:
             cal_subdir=pair_name,
             contract_size=42_000.0,
             trading_cost=0.00015,
-            oos_start="2018-01-01",
+            oos_start="2021-01-01",
             windows_bars=(3, 7, 35),
         )
 
@@ -281,7 +281,7 @@ class EvalConfig:
     windows: tuple[int, ...] = (5, 20, 50)
     seeds: tuple[int, ...] = (0, 1, 2)
     overlay_names: tuple[str, ...] = ("none",)
-    oos_start: str = "2018-01-01"
+    oos_start: str = "2021-01-01"
     run_id_prefix: str = "hist_bank_gp"
     feature_id_prefix: Optional[str] = None  # defaults to run_id_prefix
     output_dir: Optional[str] = None

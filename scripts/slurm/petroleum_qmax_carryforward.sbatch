@@ -40,7 +40,7 @@ python scripts/run_evaluate_carryforward.py \
   --features-root results/phase2/features \
   --windows 3,7,35 \
   --seeds 0,1,2 \
-  --oos-start 2018-01-01 \
+  --oos-start 2021-01-01 \
   --run-id-prefix petro_qm_gp \
   --overlay all \
   --q-max 3.0 \

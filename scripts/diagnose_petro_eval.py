@@ -85,7 +85,7 @@ RUN_ID_PREFIX = "petro_qm_gp"
 DATA_DIR = "data/historical"
 RESULTS_DIR = "results/historical"
 PAIR_NAME = "petroleum"
-OOS_START = "2018-01-01"
+OOS_START = "2021-01-01"
 EVAL_OUTPUT_DIR = "historicalstudy_petro/results/qmax_1104"
 
 

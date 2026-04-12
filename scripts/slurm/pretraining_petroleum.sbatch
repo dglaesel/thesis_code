@@ -53,7 +53,7 @@ PAIR="petroleum"
 QMAX_CONFIG="config/historical_bank_qmax.yaml"
 CONFIG_DIR="config/petroleum_qmax_configs"
 TASKLIST="results/historical_adjusted/petroleum/tasklist_qmax.txt"
-IS_CUTOFF="2018-01-01"
+IS_CUTOFF="2021-01-01"
 
 # --- Trap: tar results on EXIT ---
 tar_results() {

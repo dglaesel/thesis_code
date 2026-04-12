@@ -7,7 +7,7 @@ PCA on IS-period parameter trajectories, then builds an LHS grid in the
 reduced PC space and maps back to physical parameters.
 
 Steps:
-  1. Load IS calibrations (date < 2018-01-01)
+  1. Load IS calibrations (date < 2021-01-01)
   2. Build 7D vectors: (kappa0, delta_kappa, gamma, alpha_cir, theta_cir, xi_cir, H)
   3. Standardise → PCA, keep d_eff components (>90% cumulative variance)
   4. LHS in PC space with 15% safety margin
@@ -89,7 +89,7 @@ def compute_data_driven_bounds(
     return bounds
 
 
-def load_is_calibrations(results_dir: str, pair_name: str, is_cutoff: str = "2018-01-01"):
+def load_is_calibrations(results_dir: str, pair_name: str, is_cutoff: str = "2021-01-01"):
     """Load IS-period calibration vectors from calibrations.json.
 
     Returns (n_days, 5) matrix with columns matching PCA_PARAM_NAMES:

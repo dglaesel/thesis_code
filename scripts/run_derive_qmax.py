@@ -7,7 +7,7 @@ Usage:
         --bar-file data/historical/petroleum/hourly.csv \
         --cal-path results/historical/petroleum/calibrations.json \
         --close-a close_HO --close-b close_RB --time-col hour_bin \
-        --tz America/Chicago --is-cutoff 2018-01-01 \
+        --tz America/Chicago --is-cutoff 2021-01-01 \
         --output-dir results/historical/petroleum
 
     # Equities (calibrated from petroleum reference):
@@ -41,7 +41,7 @@ def main():
     parser.add_argument("--close-b", required=True, help="Asset B close column")
     parser.add_argument("--time-col", required=True, help="Timestamp column")
     parser.add_argument("--tz", default="America/Chicago", help="Timezone")
-    parser.add_argument("--is-cutoff", default="2018-01-01", help="IS end date")
+    parser.add_argument("--is-cutoff", default="2021-01-01", help="IS end date")
     parser.add_argument("--confidence", type=float, default=0.99)
     parser.add_argument("--ref-q-max", type=float, default=3.0,
                         help="Reference Q_max (petroleum=3.0)")

@@ -834,8 +834,8 @@ def main():
                           f"[{vals.quantile(0.05):.4f}, {vals.quantile(0.95):.4f}]")
 
             # IS/OOS split
-            is_mask = cal_df["date"] < "2018-01-01"
-            oos_mask = cal_df["date"] >= "2018-01-01"
+            is_mask = cal_df["date"] < "2021-01-01"
+            oos_mask = cal_df["date"] >= "2021-01-01"
             print(f"    IS days: {is_mask.sum()}, OOS days: {oos_mask.sum()}")
 
 
