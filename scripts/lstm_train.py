@@ -57,7 +57,7 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--lr-cooldown", type=int, default=5)
     p.add_argument("--lr-min", type=float, default=1e-5)
     p.add_argument("--grad-clip", type=float, default=1.0)
-    p.add_argument("--hidden", type=int, default=32)
+    p.add_argument("--hidden", type=int, default=64)
     p.add_argument("--warm-restarts", type=int, default=3)
     p.add_argument("--epochs-per-audition", type=int, default=30)
     p.add_argument("--val-frac", type=float, default=0.2)

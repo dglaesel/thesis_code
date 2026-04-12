@@ -64,18 +64,21 @@ class DNNPolicy(TradingPolicy):
 class LSTMPolicy(TradingPolicy):
     """LSTM policy on raw spread observations.
 
-    Input at step k: (z_k, Q_k) — shape (batch, 2).
+    Input at step k: (z_k, t_k) — shape (batch, 2).
     The LSTM processes sequentially; its hidden state carries history.
-    Output: v_k scalar trading rate.
+    The time coordinate t_k = k*dt matches the signature policy's time
+    augmentation of the path (t, Z_t). Neither policy sees inventory Q
+    directly — both must learn inventory management implicitly through
+    the objective gradient. Output: v_k scalar trading rate.
 
     This gives the LSTM *strictly more* information than the signature
     policy (raw observations vs lossy mathematical compression) and
-    typically more parameters, making it a generous benchmark.
+    more parameters (7.9x), making it a generous benchmark.
     """
 
     is_recurrent = True
 
-    def __init__(self, input_dim: int = 2, hidden_dim: int = 32, num_layers: int = 1):
+    def __init__(self, input_dim: int = 2, hidden_dim: int = 64, num_layers: int = 1):
         super().__init__()
         self.input_dim = input_dim
         self.hidden_dim = hidden_dim
@@ -125,7 +128,11 @@ class LSTMPolicy(TradingPolicy):
 
 
 class DNNStrategy(nn.Module):
-    """Phase 1 DNN (Bank et al.): [Linear->ReLU] x nn_hidden -> Linear."""
+    """LEGACY — Phase 1 DNN (Bank et al.): [Linear->ReLU] x nn_hidden -> Linear.
+
+    Only used by scripts/phase1_tracking.py (Chapter 5, already completed).
+    Phase 2 uses DNNPolicy (1 hidden layer, h=64) instead.
+    """
 
     def __init__(self, in_dim: int, nn_hidden: int = 2, nn_dropout: float = 0.0):
         super().__init__()

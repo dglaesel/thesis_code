@@ -92,7 +92,7 @@ python scripts/lstm_train.py \
   --seed "${SEED}" \
   --K 500 \
   --num-epochs 1500 \
-  --hidden 62 \
+  --hidden 64 \
   --force
 
 echo "[lstm-t2] H=${H} seed=${SEED} completed $(date)"

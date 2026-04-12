@@ -159,12 +159,21 @@ def build_phase2_params(config: dict, level: str, H: float) -> Phase2Params:
 
 
 def build_tier2_params(config: dict, level: str, H: float) -> Phase2Params:
-    """Build Phase2Params for Tier 2 (ESTAR kappa from tier2 config, CIR drives vol)."""
+    """Build Phase2Params for Tier 2 (ESTAR kappa from tier2 config, CIR drives vol).
+
+    v_bar is computed from H via v_bar_from_H, matching the Tier 1 behaviour
+    in build_phase2_params. Previously this read the top-level config v_bar
+    (= 5.0), which severely clamped the trading rate and inflated the
+    apparent T2/T1 penalty in Chapter 8.
+    """
+    from src.variance_matching import v_bar_from_H
+
     t2 = config["tier2"]
     kappa0 = float(t2["kappa0"])
     delta_kappa = float(t2["delta_kappa"])
     gamma_k = float(t2["gamma"])
     mu = float(config["phase2"]["spread_params"]["mu"])
+    sigma_min_cfg = float(config["phase2"]["spread_params"].get("sigma_min", 0.2))
 
     return Phase2Params(
         sigma_min=0.0,
@@ -180,7 +189,11 @@ def build_tier2_params(config: dict, level: str, H: float) -> Phase2Params:
         phi=float(config["phi"]),
         eta=float(config["eta"]),
         c=float(config.get("c", 0.0)),
-        v_bar=float(config["v_bar"]),
+        v_bar=v_bar_from_H(
+            H, kappa0=kappa0, sigma_min=sigma_min_cfg,
+            eta=float(config.get("v_bar_eta", 0.001)),
+            phi=float(config["phi"]),
+        ),
         Q0=float(config["Q_0"]),
     )
 
@@ -518,7 +531,8 @@ def rollout_recurrent(
     policy.reset(M, device=Z.device)
 
     for k in range(params.K):
-        x_k = torch.stack([Z[:, k], Q], dim=1)  # (M, 2)
+        t_k = torch.full((M, 1), k * dt, dtype=torch.float64, device=Z.device)
+        x_k = torch.cat([Z[:, k:k+1], t_k], dim=1)  # (M, 2): (z_k, t_k)
         raw_v = policy(x_k)
         v_k = torch.clamp(raw_v, -params.v_bar, params.v_bar)
         dZ_k = Z[:, k + 1] - Z[:, k]
