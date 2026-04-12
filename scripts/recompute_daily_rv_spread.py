@@ -349,12 +349,16 @@ def recompute_equities_spread_rv(
     print(f"    {ticker_a} RTH rows: {len(df_a_clean):,}")
     print(f"    {ticker_b} RTH rows: {len(df_b_clean):,}")
 
-    # Aggregate to 5-min bars
-    print(f"  aggregating to 5-min bars...")
-    bars_a = aggregate_to_frequency(df_a_clean, "5min")
-    bars_b = aggregate_to_frequency(df_b_clean, "5min")
-    print(f"    {ticker_a} 5-min bars: {len(bars_a):,}")
-    print(f"    {ticker_b} 5-min bars: {len(bars_b):,}")
+    # Aggregate to 15-min bars (matching the calibration frequency that
+    # produced the per-day Kalman beta). Using 5-min bars with a 15-min
+    # beta injects a frequency-dependent hedge error on every bar that
+    # destroys the autocorrelation of rv_spread (observed rho_1 = 0.045
+    # at 5-min vs rv_a rho_1 = 0.65).
+    print(f"  aggregating to 15-min bars (matching calibration frequency)...")
+    bars_a = aggregate_to_frequency(df_a_clean, "15min")
+    bars_b = aggregate_to_frequency(df_b_clean, "15min")
+    print(f"    {ticker_a} 15-min bars: {len(bars_a):,}")
+    print(f"    {ticker_b} 15-min bars: {len(bars_b):,}")
 
     # Compute log returns from close prices
     bars_a["log_return"] = np.log(bars_a["close"]).diff()
@@ -392,13 +396,14 @@ def recompute_equities_spread_rv(
     print(f"  beta range:  [{beta_vals.min():.4f}, {beta_vals.max():.4f}]  "
           f"median {np.median(beta_vals):.4f}")
 
-    # Compute spread RV
+    # Compute spread RV (15-min bars give ~26 bars/day; threshold of 15
+    # allows partial days through while rejecting severely truncated ones)
     rv_spread_df = compute_daily_spread_rv(
         log_returns_a=merged["log_return_a"].values,
         log_returns_b=merged["log_return_b"].values,
         trading_dates=merged["trading_date"].values,
         beta_by_date=beta_by_date,
-        min_returns_per_day=30,
+        min_returns_per_day=15,
     )
 
     # Merge into existing daily_rv.csv
