@@ -644,10 +644,14 @@ def simulate_cir_exact(
         feller_lhs = 2.0 * alpha * theta
         feller_rhs = xi * xi
         if feller_lhs <= feller_rhs:
-            raise ValueError(
-                f"Feller condition violated: 2*alpha*theta={feller_lhs:.4f} "
-                f"<= xi^2={feller_rhs:.4f}. CIR variance may hit zero."
-            )
+            # Clamp xi to satisfy Feller rather than hard-failing.
+            # This occurs at extreme grid points (very low theta from
+            # calm-market IS calibrations + LHS margin overshoot).
+            xi_max = np.sqrt(feller_lhs * 0.95)
+            xi = max(xi_max, 1e-6)
+            print(f"INFO: Feller condition violated, clamping xi: "
+                  f"{cir_params.xi:.4f} -> {xi:.6f} "
+                  f"(2at={feller_lhs:.6f}, xi2={xi*xi:.6f})")
 
     rng = np.random.default_rng(seed)
     V = np.zeros((M, K + 1), dtype=np.float64)
