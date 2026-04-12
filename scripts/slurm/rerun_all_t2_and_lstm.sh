@@ -109,8 +109,8 @@ echo "  adnn tasklist: ${N_ADNN} tasks per N level"
 
 for N_LEVEL in 1 2 3 4; do
     case ${N_LEVEL} in
-        1) TIME="06:00:00"; MEM="10G" ;;
-        2) TIME="12:00:00"; MEM="12G" ;;
+        1) TIME="06:00:00"; MEM="14G" ;;
+        2) TIME="12:00:00"; MEM="14G" ;;
         3) TIME="24:00:00"; MEM="18G" ;;
         4) TIME="36:00:00"; MEM="32G" ;;
     esac
