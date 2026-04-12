@@ -286,17 +286,21 @@ def recompute_petroleum_spread_rv(
 
 def recompute_equities_spread_rv(
     pair: str = "V_MA",
-    raw_dir: str = "data/equities/databento_1m",
+    raw_dir: str = "data/equities/databento_1m",  # unused — kept for CLI compat
     out_dir: str = "data/equities/processed",
     cal_path: Optional[str] = None,
     dry_run: bool = False,
 ) -> dict:
     """Add rv_spread column to data/equities/processed/{pair}/daily_rv.csv.
 
-    Uses convert_to_et_and_filter_rth + aggregate_to_frequency from
-    equities_prepare_data.py to re-derive 5-min RTH bars from the raw
-    1-min Databento files. Computes spread RV using the per-day Kalman
-    beta from the existing equities calibrations.json.
+    Reads the pre-computed 15-min aligned.csv (produced by
+    equities_prepare_data.py) instead of re-deriving from raw 1-min
+    Databento files. This avoids the Lustre I/O bottleneck of reading
+    ~1.7M raw rows. The aligned.csv contains the same synchronized
+    15-min bars (close_a, close_b, timestamp) — ~50K rows.
+
+    Computes spread RV using the per-day Kalman beta from the existing
+    equities calibrations.json.
     """
     print()
     print("=" * 70)
@@ -320,74 +324,41 @@ def recompute_equities_spread_rv(
         else:
             cal_path = primary  # use primary in the FileNotFoundError below
 
-    raw_a = os.path.join(raw_dir, f"{ticker_a}.csv")
-    raw_b = os.path.join(raw_dir, f"{ticker_b}.csv")
+    # Read the pre-computed 15-min aligned bars instead of raw 1-min.
+    # aligned.csv is produced by equities_prepare_data.py and has columns:
+    #   timestamp, open_a, high_a, low_a, close_a, volume_a, n_bars_a,
+    #              open_b, high_b, low_b, close_b, volume_b, n_bars_b
+    # Already synchronized (inner-joined on timestamp), RTH-filtered,
+    # at the same 15-min frequency the Kalman beta was fit on.
+    aligned_path = os.path.join(out_dir, pair, "15min", "aligned.csv")
     out_path = os.path.join(out_dir, pair, "daily_rv.csv")
 
-    if not os.path.exists(raw_a):
-        raise FileNotFoundError(f"missing {raw_a}")
-    if not os.path.exists(raw_b):
-        raise FileNotFoundError(f"missing {raw_b}")
+    if not os.path.exists(aligned_path):
+        raise FileNotFoundError(
+            f"missing {aligned_path} — run equities_prepare_data.py first"
+        )
     if not os.path.exists(cal_path):
         raise FileNotFoundError(
             f"missing {cal_path} — run equities_calibrate.sbatch first to "
             "produce a calibrations.json with rolling Kalman beta"
         )
 
-    # Lazy import — equities_prepare_data has its own dependencies
-    from equities_prepare_data import (
-        convert_to_et_and_filter_rth,
-        aggregate_to_frequency,
-    )
-
-    print(f"  reading raw 1-min: {raw_a}")
-    df_a_raw = pd.read_csv(raw_a, parse_dates=["timestamp"])
-    print(f"  reading raw 1-min: {raw_b}")
-    df_b_raw = pd.read_csv(raw_b, parse_dates=["timestamp"])
-    print(f"    {ticker_a} 1-min raw rows: {len(df_a_raw):,}")
-    print(f"    {ticker_b} 1-min raw rows: {len(df_b_raw):,}")
-
-    # Pre-clean: convert UTC -> ET, filter to RTH (9:30-16:00)
-    print(f"  converting to ET and filtering to RTH...")
-    df_a_clean = convert_to_et_and_filter_rth(df_a_raw)
-    df_b_clean = convert_to_et_and_filter_rth(df_b_raw)
-    print(f"    {ticker_a} RTH rows: {len(df_a_clean):,}")
-    print(f"    {ticker_b} RTH rows: {len(df_b_clean):,}")
-
-    # Aggregate to 15-min bars (matching the calibration frequency that
-    # produced the per-day Kalman beta). Using 5-min bars with a 15-min
-    # beta injects a frequency-dependent hedge error on every bar that
-    # destroys the autocorrelation of rv_spread (observed rho_1 = 0.045
-    # at 5-min vs rv_a rho_1 = 0.65).
-    print(f"  aggregating to 15-min bars (matching calibration frequency)...")
-    bars_a = aggregate_to_frequency(df_a_clean, "15min")
-    bars_b = aggregate_to_frequency(df_b_clean, "15min")
-    print(f"    {ticker_a} 15-min bars: {len(bars_a):,}")
-    print(f"    {ticker_b} 15-min bars: {len(bars_b):,}")
+    print(f"  reading pre-computed 15-min aligned bars: {aligned_path}")
+    aligned = pd.read_csv(aligned_path, parse_dates=["timestamp"])
+    print(f"    {len(aligned):,} synchronized 15-min bars")
 
     # Compute log returns from close prices
-    bars_a["log_return"] = np.log(bars_a["close"]).diff()
-    bars_b["log_return"] = np.log(bars_b["close"]).diff()
-    bars_a["trading_date"] = bars_a["timestamp"].dt.date.astype(str)
-    bars_b["trading_date"] = bars_b["timestamp"].dt.date.astype(str)
+    aligned["log_return_a"] = np.log(aligned["close_a"]).diff()
+    aligned["log_return_b"] = np.log(aligned["close_b"]).diff()
+    aligned["trading_date"] = aligned["timestamp"].dt.date.astype(str)
 
     # NaN out the first bar of each day (no preceding return)
-    bars_a.loc[bars_a.groupby("trading_date").head(1).index, "log_return"] = np.nan
-    bars_b.loc[bars_b.groupby("trading_date").head(1).index, "log_return"] = np.nan
+    aligned.loc[aligned.groupby("trading_date").head(1).index, "log_return_a"] = np.nan
+    aligned.loc[aligned.groupby("trading_date").head(1).index, "log_return_b"] = np.nan
 
-    # Synchronize by timestamp (inner join)
-    merged = pd.merge(
-        bars_a[["timestamp", "log_return", "trading_date"]],
-        bars_b[["timestamp", "log_return"]],
-        on="timestamp",
-        suffixes=("_a", "_b"),
-        how="inner",
-    )
-    print(f"  synchronized {ticker_a}+{ticker_b} bars: {len(merged):,}")
-
-    n_pre = len(merged)
-    merged = merged.dropna(subset=["log_return_a", "log_return_b"])
-    print(f"  after dropping NaN: {len(merged):,} ({n_pre - len(merged)} dropped)")
+    n_pre = len(aligned)
+    merged = aligned.dropna(subset=["log_return_a", "log_return_b"])
+    print(f"  after dropping NaN returns: {len(merged):,} ({n_pre - len(merged)} dropped)")
 
     # Read calibrations.json for the per-day Kalman beta
     print(f"  reading {cal_path}")
