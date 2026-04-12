@@ -6,18 +6,20 @@ Adapted from the petroleum historical_calibrate.py, using the same two-tier
 architecture but parameterised for equities:
 
   Tier 1 (structural, quarterly = every 63 trading days, 252-day lookback):
-    - kappa0: Andrews median-unbiased AR(1) on daily spread
-    - CIR alpha: log-OU + Kendall on daily RV (annualised)
+    - kappa0: exact Ornstein-Uhlenbeck MLE on daily spread (with Andrews
+              median-unbiased bias correction on the persistence coefficient)
+    - CIR (alpha, theta, xi): exact maximum-likelihood via the noncentral
+              chi-squared transition density (Pearson & Sun 1994)
 
   Tier 2 (state variables, daily update, 60-day lookback):
     - mu: OU mean from short-window AR(1) on daily spread
-    - H: Whittle MLE on intraday spread (from the specified frequency bars)
-    - H_log_qv: polynomial estimator on intraday spread
-    - H_seg_sig: segmented level-2 log-signature estimator (W=100)
-    - V0, theta_cir: method-of-moments on short-window RV
+    - H: median of 4 classical estimators on the intraday spread
+         (DFA, R/S, variogram, GPH)
+    - V0, theta_cir, xi_cir, alpha_cir: structural CIR MLE values when
+         available, else short-window method-of-moments fallback
     - Hedge ratio: Kalman filter (updated incrementally with each daily close)
 
-Key differences from petroleum:
+Key differences from petroleum (historical_calibrate.py):
   1. No hardcoded pair names — pair is a CLI argument (e.g. V_MA)
   2. No exchange-specific day-session filtering — all bars from aligned.csv
      are already RTH (regular trading hours)
@@ -25,6 +27,20 @@ Key differences from petroleum:
   4. Kalman hedge ratio uses daily closes for init + incremental updates
   5. Intraday H uses aligned.csv at the specified frequency
   6. Cointegration p-value via statsmodels coint on daily log prices
+
+H-estimator history: this script previously also computed H_whittle,
+H_log_qv (cubic polynomial mapping calibrated on synthetic fBM), and
+H_seg_sig_w100 (segmented level-2 log-signature). All three were dropped
+on 2026-04-12 in favour of the four classical estimators only — same
+cleanup we applied to historical_calibrate.py. The grid construction
+and lookup both use the median of {H_dfa, H_rs, H_variogram, H_gph}.
+
+CIR-estimator history: this script previously used calibrate_cir_log_ou
+(multi-horizon AR on log-RV with Kendall bias correction) for the
+structural CIR parameters. The empirical equities calibration diagnostic
+on 2026-04-12 found xi_cir swings of 7.76× across consecutive structural
+updates (0 jumps > 5× would be acceptable; we observed 9). The exact
+noncentral-χ² MLE in calibrate_cir_mle_exact replaces it.
 
 Input data (from equities_prepare_data.py / equities_download_yahoo.py):
   {data_dir}/{pair}/daily.csv          — columns: date, close_a, close_b
@@ -51,11 +67,13 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from historical_data import estimate_hurst_whittle
 from historical_bias_corrections import (
-    andrews_median_unbiased_rho,
+    # Exact MLE estimators (added 2026-04-12, replace MoM/log-OU/Andrews chain)
+    calibrate_cir_mle_exact,
+    calibrate_ou_mle_exact,
+    # Kendall correction kept for short-window diagnostics in the per-day record
     kendall_bias_corrected_rho,
-    calibrate_cir_log_ou,
+    # Kalman hedge ratio (unchanged)
     kalman_hedge_ratio,
     kalman_update_incremental,
     KalmanCointegrationFilter,
@@ -64,67 +82,15 @@ from historical_bias_corrections import (
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-
-# log_qv polynomial coefficients (Tier 2, from h_estimator aggregate)
-# np.polyval format: [c3, c2, c1, c0]
-LOG_QV_COEFFS = np.array([0.000231, 0.001720, -0.078662, 0.233155])
-
-# seg_sig_w100 polynomial coefficients (Tier 2, from h_estimator aggregate)
-# Segmented level-2 log-signature with W=100 segments
-SEG_SIG_W100_COEFFS = np.array([0.002104, 0.030056, -0.031219, -0.224082])
+# (LOG_QV_COEFFS and SEG_SIG_W100_COEFFS dropped 2026-04-12 along with the
+# H_log_qv and H_seg_sig estimators they parameterised.)
 
 
 # ---------------------------------------------------------------------------
-# H estimation via log_qv
-# ---------------------------------------------------------------------------
-def estimate_H_log_qv(spread: np.ndarray) -> float:
-    """H from quadratic variation via cubic polynomial."""
-    qv = np.sum(np.diff(spread) ** 2)
-    if qv <= 0:
-        return np.nan
-    return float(np.clip(np.polyval(LOG_QV_COEFFS, np.log(qv)), 0.05, 0.95))
-
-
-# ---------------------------------------------------------------------------
-# H estimation via segmented level-2 log-signature (W=100 segments)
-# ---------------------------------------------------------------------------
-def estimate_H_seg_sig_w100(spread: np.ndarray) -> float:
-    """H from segmented level-2 log-signature with W=100 segments.
-
-    Divides the path (t, spread) into W=100 equal segments, computes the
-    level-2 log-signature (Levy area) per segment, sums |Levy areas|,
-    then applies a cubic polynomial to log(sum) to estimate H.
-    """
-    try:
-        import iisignature
-    except ImportError:
-        return np.nan
-
-    n = len(spread)
-    W = 100
-    ws = n // W  # samples per segment
-    if ws < 2:
-        return np.nan
-
-    t = np.linspace(0, 1, n)
-    path = np.column_stack([t, spread])
-    s_prep = iisignature.prepare(2, 2)  # dim=2, level=2
-
-    acc = 0.0
-    for w_idx in range(W):
-        i0 = w_idx * ws
-        i1 = min(i0 + ws, n - 1) + 1
-        ls = iisignature.logsig(path[i0:i1], s_prep)
-        acc += abs(ls[2])  # |Levy area|
-
-    if acc <= 0:
-        return np.nan
-    return float(np.clip(np.polyval(SEG_SIG_W100_COEFFS, np.log(acc)), 0.05, 0.95))
-
-
-# ---------------------------------------------------------------------------
-# Classical H estimators (pure numpy, from h_estimator_worker.py)
-# All take INCREMENTS (np.diff(spread)) as input.
+# Classical H estimators (pure numpy, from h_estimator_worker.py).
+# These four are the canonical Hurst exponent estimators used by both the
+# grid construction and the OOS lookup. All take INCREMENTS (np.diff(spread))
+# as input — except h_variogram which takes levels.
 # ---------------------------------------------------------------------------
 def h_dfa(x, scales=None):
     """Detrended Fluctuation Analysis on increments → H."""
@@ -526,24 +492,24 @@ def calibrate_pair(
 
             if len(p1_s) >= 30:
                 spread_struct = np.log(p1_s) - kalman_alpha - current_beta * np.log(p2_s)
-                dt_daily = 1.0 / 252
 
+                # ----- Spread mean-reversion via exact OU MLE -----
+                # Replaces the previous AR(1) OLS + Andrews median-unbiased
+                # chain. Note: the new MLE has bias_correct=True by default,
+                # so the Andrews correction is still applied INTERNALLY to
+                # the persistence coefficient before mapping to kappa.
                 try:
-                    _, _, _, rho_ols_struct = estimate_ou_discrete(
-                        spread_struct, dt=dt_daily
-                    )
-                    rho_corrected = andrews_median_unbiased_rho(
-                        rho_ols_struct, len(spread_struct),
-                    )
-                    current_rho_corrected = rho_corrected
-                    rho_clipped = float(np.clip(rho_corrected, 1e-6, 1.0 - 1e-6))
-                    current_kappa0_structural = min(
-                        -math.log(rho_clipped) / dt_daily, 87.3
-                    )  # cap: half-life >= 2 trading days
+                    ou_mle = calibrate_ou_mle_exact(spread_struct, dt=1.0 / 252)
+                    current_kappa0_structural = min(ou_mle["kappa"], 87.3)
+                    # cap: half-life >= 2 trading days
+                    current_rho_corrected = ou_mle["a_hat"]
                 except Exception:
                     pass
 
-            # CIR structural: log-OU + Kendall on 252-day RV
+            # ----- CIR variance process via exact MLE -----
+            # Replaces calibrate_cir_log_ou (multi-horizon AR on log-RV)
+            # with the closed-form noncentral chi-squared transition density
+            # MLE in historical_bias_corrections.calibrate_cir_mle_exact.
             if has_rv:
                 cir_start = max(0, day_idx - lookback_cir)
                 cir_date_set = set(unique_dates[cir_start : day_idx])
@@ -556,10 +522,10 @@ def calibrate_pair(
                 if len(rv_struct) >= 30:
                     rv_annual_s = rv_struct * 252.0
                     try:
-                        cir_log_ou = calibrate_cir_log_ou(rv_annual_s)
+                        cir_mle = calibrate_cir_mle_exact(rv_annual_s, dt=1.0 / 252)
                         current_cir_structural = {
-                            **cir_log_ou,
-                            "alpha_cir_uncorrected": cir_log_ou["alpha_cir"],
+                            **cir_mle,
+                            "alpha_cir_uncorrected": cir_mle["alpha_cir"],
                         }
                     except Exception:
                         pass
@@ -567,9 +533,8 @@ def calibrate_pair(
             last_structural_update = day_idx
 
         # --- Extract intraday spread for H estimation (60-day window) ---
-        H_whittle = np.nan
-        H_log_qv = np.nan
-        H_seg_sig = np.nan
+        # Hurst now uses only the 4 classical estimators (DFA, R/S, variogram,
+        # GPH). Whittle, log_qv and seg_sig dropped 2026-04-12.
         H_dfa_val = np.nan
         H_rs_val = np.nan
         H_vario_val = np.nan
@@ -591,14 +556,11 @@ def calibrate_pair(
                 spread_intraday = np.log(p1_intra) - kalman_alpha - current_beta * np.log(p2_intra)
                 n_bars = len(spread_intraday)
 
-                H_whittle = estimate_hurst_whittle(spread_intraday)
-                H_log_qv = estimate_H_log_qv(spread_intraday)
-                H_seg_sig = estimate_H_seg_sig_w100(spread_intraday)
-                # Classical estimators (on increments, except variogram on levels)
+                # Classical estimators only (DFA/RS/GPH on increments, variogram on levels)
                 dZ = np.diff(spread_intraday)
                 H_dfa_val = h_dfa(dZ)
                 H_rs_val = h_rs(dZ)
-                H_vario_val = h_variogram(spread_intraday)  # levels, not increments
+                H_vario_val = h_variogram(spread_intraday)
                 H_gph_val = h_gph(dZ)
 
         # --- Daily closing spread (60-day window) for state variables ---
@@ -612,15 +574,12 @@ def calibrate_pair(
 
         spread_daily = np.log(p1_daily) - kalman_alpha - current_beta * np.log(p2_daily)
 
-        # If no intraday data, estimate H from daily spread
+        # If no intraday data, estimate H from daily spread (4 classical only)
         if not has_intraday or n_bars < 50:
-            H_whittle = estimate_hurst_whittle(spread_daily)
-            H_log_qv = estimate_H_log_qv(spread_daily)
-            H_seg_sig = estimate_H_seg_sig_w100(spread_daily)
             dZ = np.diff(spread_daily)
             H_dfa_val = h_dfa(dZ)
             H_rs_val = h_rs(dZ)
-            H_vario_val = h_variogram(spread_daily)  # levels, not increments
+            H_vario_val = h_variogram(spread_daily)
             H_gph_val = h_gph(dZ)
             n_bars = len(spread_daily)
 
@@ -633,10 +592,11 @@ def calibrate_pair(
         except Exception:
             kappa_eff, mu_ou, rho_ols = 5.0, float(spread_daily.mean()), 0.98
 
-        # Use structural kappa0 if available, else fall back to short-window
+        # Use structural kappa0 if available, else fall back to short-window.
+        # Structural kappa0 now comes from exact OU MLE (replaces Andrews chain).
         kappa0 = current_kappa0_structural if current_kappa0_structural is not None else kappa_eff
         kappa0_uncorrected = kappa_eff
-        kappa0_method = "andrews" if current_kappa0_structural is not None else "short_window"
+        kappa0_method = "ou_mle_exact" if current_kappa0_structural is not None else "short_window"
 
         delta_kappa = 0.0
         gamma = 50.0  # thesis default
@@ -666,8 +626,8 @@ def calibrate_pair(
             alpha_cir_uncorrected = current_cir_structural.get(
                 "alpha_cir_uncorrected", alpha_cir_out
             )
-            alpha_cir_method = "log_ou_h20"
-            cir_loglik = None
+            alpha_cir_method = "cir_mle_exact"
+            cir_loglik = current_cir_structural.get("log_likelihood")
             feller_satisfied = current_cir_structural.get("feller_satisfied", True)
 
         # Kendall correction on the short-window rho (for diagnostics)
@@ -685,17 +645,14 @@ def calibrate_pair(
             "hedge_ratio_uncertainty": round(kalman_P, 8) if kalman_P is not None else None,
             "alpha_kalman": round(kalman_alpha, 6),
             "alpha_uncertainty": round(float(kalman_filter._P[0, 0]), 8) if kalman_filter is not None else None,
-            # Hurst
-            "H_whittle": round(H_whittle, 4) if np.isfinite(H_whittle) else None,
-            "H_log_qv": round(H_log_qv, 4) if np.isfinite(H_log_qv) else None,
-            "H_seg_sig": round(H_seg_sig, 4) if np.isfinite(H_seg_sig) else None,
-            "H_dfa": round(H_dfa_val, 4) if np.isfinite(H_dfa_val) else None,
-            "H_rs": round(H_rs_val, 4) if np.isfinite(H_rs_val) else None,
+            # Hurst (4 classical estimators only — Whittle/log_qv/seg_sig dropped 2026-04-12)
+            "H_dfa":       round(H_dfa_val, 4) if np.isfinite(H_dfa_val) else None,
+            "H_rs":        round(H_rs_val, 4) if np.isfinite(H_rs_val) else None,
             "H_variogram": round(H_vario_val, 4) if np.isfinite(H_vario_val) else None,
-            "H_gph": round(H_gph_val, 4) if np.isfinite(H_gph_val) else None,
-            # Kappa (backward compatible + structural fields)
+            "H_gph":       round(H_gph_val, 4) if np.isfinite(H_gph_val) else None,
+            # Kappa
             "kappa0": round(kappa0, 4),
-            "kappa0_structural": round(kappa0, 4) if kappa0_method == "andrews" else None,
+            "kappa0_structural": round(kappa0, 4) if kappa0_method == "ou_mle_exact" else None,
             "kappa0_uncorrected": round(kappa0_uncorrected, 4),
             "kappa0_method": kappa0_method,
             "rho_ols": round(rho_ols, 6),
@@ -703,16 +660,28 @@ def calibrate_pair(
             "delta_kappa": round(delta_kappa, 4),
             "gamma": round(gamma, 4),
             "mu": round(mu, 6),
-            # CIR (backward compatible + structural fields)
+            # CIR — structural exact MLE values when available, else short-window MoM.
+            # The exact CIR MLE produces (alpha, theta, xi) jointly, so all three
+            # come from the same fit (unlike the legacy log_ou_h20 scheme which
+            # mixed structural alpha with short-window theta/xi).
             "alpha_cir": round(alpha_cir_out, 4),
-            "alpha_cir_structural": round(alpha_cir_out, 4) if alpha_cir_method == "log_ou_h20" else None,
+            "alpha_cir_structural": round(alpha_cir_out, 4) if alpha_cir_method == "cir_mle_exact" else None,
             "alpha_cir_uncorrected": round(alpha_cir_uncorrected, 4),
             "alpha_cir_method": alpha_cir_method,
             "cir_loglik": round(cir_loglik, 2) if cir_loglik is not None else None,
             "feller_satisfied": bool(feller_satisfied),
-            "theta_cir": round(cir["theta"], 6),
-            "xi_cir": round(cir["xi"], 4),
-            "V0_cir": round(cir["V0"], 8),
+            "theta_cir": round(
+                current_cir_structural["theta"] if current_cir_structural is not None else cir["theta"],
+                6,
+            ),
+            "xi_cir": round(
+                current_cir_structural["xi"] if current_cir_structural is not None else cir["xi"],
+                4,
+            ),
+            "V0_cir": round(
+                current_cir_structural.get("V0", cir["V0"]) if current_cir_structural is not None else cir["V0"],
+                8,
+            ),
         }
 
         calibrations.append(record)
@@ -779,9 +748,10 @@ def main():
             "tier1_lookback_cir": 252,
             "tier1_update_freq": 63,
             "tier2_lookback": 60,
-            "kappa0_method": "andrews_median_unbiased",
-            "alpha_cir_method": "log_ou_h20",
+            "kappa0_method": "ou_mle_exact",
+            "alpha_cir_method": "cir_mle_exact",
             "hedge_method": "kalman",
+            "h_estimators": ["H_dfa", "H_rs", "H_variogram", "H_gph"],
         },
         "calibrations": calibrations,
     }
@@ -793,8 +763,7 @@ def main():
     if calibrations:
         cal_df = pd.DataFrame(calibrations)
         print(f"\n  Parameter summary (all {len(cal_df)} days):")
-        for col in ["H_whittle", "H_log_qv", "H_seg_sig",
-                     "H_dfa", "H_rs", "H_variogram", "H_gph",
+        for col in ["H_dfa", "H_rs", "H_variogram", "H_gph",
                      "kappa0", "kappa0_uncorrected",
                      "alpha_cir", "alpha_cir_uncorrected",
                      "theta_cir", "xi_cir", "hedge_ratio"]:
