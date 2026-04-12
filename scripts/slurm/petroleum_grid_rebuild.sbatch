@@ -164,7 +164,6 @@ banner "STEP 1 / 4: Grid Construction (IS < ${IS_CUTOFF})"
 python scripts/historical_grid.py \
     --results-dir "${RESULTS_DIR}" \
     --out-dir "${RESULTS_DIR}" \
-    --is-cutoff "${IS_CUTOFF}" \
     --var-threshold 0.90 \
     --margin 0.15 \
     --seed 42
