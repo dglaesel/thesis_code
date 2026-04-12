@@ -75,7 +75,7 @@ class AssetConfig:
             cal_subdir=os.path.join(pair_name, "15min"),
             contract_size=100.0,        # equity lots
             trading_cost=0.001,
-            oos_start="2022-01-01",
+            oos_start="2021-01-01",
             windows_bars=(12, 26, 130),
         )
 

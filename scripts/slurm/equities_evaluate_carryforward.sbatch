@@ -42,7 +42,7 @@ python scripts/run_evaluate_carryforward.py \
   --features-root results/equities/V_MA/features \
   --windows 12,26,130 \
   --seeds 0,1,2 \
-  --oos-start 2022-01-01 \
+  --oos-start 2021-01-01 \
   --run-id-prefix eq_vma_qm_gp \
   --feature-id-prefix eq_vma_gp \
   --overlay all \

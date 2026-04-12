@@ -61,7 +61,7 @@ QMAX_CONFIG="config/historical_bank_equities_qmax.yaml"
 CONFIG_DIR="config/equities_${PAIR}_qmax_configs"
 TASKLIST="results/equities/${PAIR}/tasklist_qmax.txt"
 IS_CUTOFF="2021-01-01"
-OOS_START="2022-01-01"
+OOS_START="2021-01-01"
 
 # --- Trap ---
 tar_results() {
