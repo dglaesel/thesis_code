@@ -263,12 +263,154 @@ def compute_daily_tsrv(
 
     # Bias correction: subtract n_bar/n × RV_fast
     n_bar = (n - K + 1) / K
-    tsrv = rv_slow_avg - (n_bar / n) * rv_fast
+    raw_tsrv = rv_slow_avg - (n_bar / n) * rv_fast
+
+    # ZMA finite-sample correction factor c(K) = 1 / (1 - n_bar/n).
+    # This was missing in the first implementation; without it the values
+    # are biased low by ~20% but the time-series autocorrelation structure
+    # is unaffected (it's a constant scale).
+    c_K = 1.0 / (1.0 - n_bar / n) if (1.0 - n_bar / n) > 1e-12 else 1.0
+    tsrv = c_K * raw_tsrv
 
     # TSRV can be slightly negative on degenerate days (very few returns,
     # extreme noise, or near-zero true variance). Floor at 0 — the
     # downstream CIR estimator will treat 0 as the lower bound.
     return float(max(tsrv, 0.0))
+
+
+# ---------------------------------------------------------------------------
+# Spread realized variance (the FUNDAMENTAL fix for the alpha_cir = 200 issue).
+#
+# The CIR process in our SDE drives the variance of the SPREAD
+#     Z_t = log(p_a_t) - alpha_t - beta_t * log(p_b_t)
+# whose increment is
+#     dZ_t = dlog(p_a_t) - beta_t * dlog(p_b_t)
+# (alpha drops out of differences). The previous calibration code fed
+# SINGLE-LEG realized variance (rv_HO for petroleum, rv_a for equities)
+# to the CIR MLE, which is a model mismatch: single-leg variance includes
+# the common-factor component that the hedge cancels. The hedge removes
+# the slow-moving common factor, leaving a residual that has different
+# (and typically faster + lower-magnitude) dynamics than either leg.
+#
+# Empirical consequence: theta_cir was being fit to ~0.10-0.13 (the
+# annualized variance of HO daily returns) instead of the spread variance
+# of ~0.005-0.02 (literature for HO/RB). The MLE absorbed the resulting
+# noise as a high alpha (~200), giving a half-life < 1 trading day that
+# is physically implausible.
+#
+# This function computes the spread realized variance from synchronized
+# intraday returns of both legs and a per-day hedge ratio beta. The result
+# replaces rv_HO / rv_a as the input to the CIR MLE.
+# ---------------------------------------------------------------------------
+
+def compute_daily_spread_rv(
+    log_returns_a: np.ndarray,
+    log_returns_b: np.ndarray,
+    trading_dates: np.ndarray,
+    beta_by_date: dict,
+    min_returns_per_day: int = 30,
+) -> "pd.DataFrame":
+    """Daily realized variance of the SPREAD process dZ = dlog(p_a) - β·dlog(p_b).
+
+    Parameters
+    ----------
+    log_returns_a : (n,) intraday log-returns of leg a (e.g. HO or V)
+    log_returns_b : (n,) intraday log-returns of leg b (e.g. RB or MA),
+        SYNCHRONIZED with log_returns_a (same length, same timestamps)
+    trading_dates : (n,) trading-date string per bar (e.g. "2018-01-02")
+    beta_by_date : dict mapping date string -> hedge ratio β to use for
+        that day. Bars whose date is missing from beta_by_date are dropped.
+    min_returns_per_day : minimum bars-with-valid-returns per day to keep.
+        Days with fewer valid bars get rv_spread = NaN (matching the
+        legacy compute_daily_rv behavior).
+
+    Returns
+    -------
+    pandas DataFrame with columns:
+        trading_date    (string)
+        rv_spread       (float)
+        n_returns_spread (int)
+
+    Notes
+    -----
+    - β is held constant within each day (Option B from the design
+      discussion). This matches the calibration script's spread definition,
+      which uses the most-recent calibration β at each bar BUT only the
+      day-start value is used here for simplicity.
+    - dZ = dlog(p_a) - β · dlog(p_b). The α (intercept) term drops out of
+      differences and never appears in the spread RV calculation.
+    - alpha_cir, kappa0, theta_cir, xi_cir of the SPREAD CIR are typically
+      5-30x smaller than those of single-leg variance for cointegrated
+      pairs because the hedge removes the common factor.
+    """
+    import pandas as pd  # local import to avoid hard dependency at module load
+
+    r_a = np.asarray(log_returns_a, dtype=np.float64)
+    r_b = np.asarray(log_returns_b, dtype=np.float64)
+    dates = np.asarray(trading_dates)
+    if not (len(r_a) == len(r_b) == len(dates)):
+        raise ValueError(
+            f"length mismatch: r_a={len(r_a)} r_b={len(r_b)} dates={len(dates)}"
+        )
+
+    # Drop bars with NaN in either leg or in the date
+    valid = np.isfinite(r_a) & np.isfinite(r_b)
+    r_a = r_a[valid]
+    r_b = r_b[valid]
+    dates = dates[valid]
+
+    out_rows: list[dict] = []
+    n_total_days = 0
+    n_dropped_no_beta = 0
+    n_dropped_too_short = 0
+
+    # Group by trading date (preserve sort order)
+    from itertools import groupby
+    sort_idx = np.argsort(dates, kind="stable")
+    r_a = r_a[sort_idx]
+    r_b = r_b[sort_idx]
+    dates_sorted = dates[sort_idx]
+
+    for date_str, idx_iter in groupby(range(len(dates_sorted)), key=lambda i: dates_sorted[i]):
+        idx = list(idx_iter)
+        n_total_days += 1
+
+        # Per-day β lookup. If missing (date predates the first calibration),
+        # drop the day.
+        beta = beta_by_date.get(str(date_str))
+        if beta is None:
+            n_dropped_no_beta += 1
+            out_rows.append({
+                "trading_date": str(date_str),
+                "rv_spread": float("nan"),
+                "n_returns_spread": int(len(idx)),
+            })
+            continue
+
+        if len(idx) < min_returns_per_day:
+            n_dropped_too_short += 1
+            out_rows.append({
+                "trading_date": str(date_str),
+                "rv_spread": float("nan"),
+                "n_returns_spread": int(len(idx)),
+            })
+            continue
+
+        # Compute spread returns dZ = dlog_a - β · dlog_b
+        # for each 5-min bar in this day
+        dZ = r_a[idx] - float(beta) * r_b[idx]
+        rv_spread = float(np.sum(dZ * dZ))
+
+        out_rows.append({
+            "trading_date": str(date_str),
+            "rv_spread": rv_spread,
+            "n_returns_spread": int(len(idx)),
+        })
+
+    print(f"    spread RV: {n_total_days} trading days, "
+          f"{n_dropped_no_beta} no-beta, {n_dropped_too_short} too few bars")
+
+    return pd.DataFrame(out_rows)
 
 
 def calibrate_cir_mle(

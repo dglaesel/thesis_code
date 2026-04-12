@@ -383,7 +383,19 @@ def calibrate_pair(
         rv_dates_raw = rv_df["date"].values
         rv_dates = [pd.Timestamp(d).date() for d in rv_dates_raw]
         rv_date_array = np.array([date_to_idx.get(d, -1) for d in rv_dates])
-        rv_a = rv_df["rv_a"].values
+        # Drive CIR from realised variance of the SPREAD (dZ^2 per day) when
+        # available — this matches the model (CIR drives variance of Z, not
+        # of the individual legs). Falls back to leg A's RV if rv_spread is
+        # missing (legacy daily_rv.csv files predate the spread RV pipeline).
+        # The single-leg fallback is the source of the alpha_cir = 200 issue
+        # diagnosed in notes/tsrv_failure_analysis.md.
+        if "rv_spread" in rv_df.columns:
+            rv_a = rv_df["rv_spread"].values
+            print(f"  RV column for CIR: rv_spread (correct — drives spread variance)")
+        else:
+            rv_a = rv_df["rv_a"].values
+            print(f"  RV column for CIR: rv_a (LEGACY single-leg fallback — "
+                  f"rebuild daily_rv.csv via recompute_daily_rv_spread.py to fix alpha_cir)")
         rv_b = rv_df["rv_b"].values
 
     # --- Pre-group intraday by date ---

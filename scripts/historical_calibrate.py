@@ -414,8 +414,19 @@ def calibrate_pair(
     # Load daily RV
     rv_path = os.path.join(data_dir, pair_name, "daily_rv.csv")
     rv_df = pd.read_csv(rv_path, parse_dates=["trading_date"])
-    # Use leg A's RV for CIR (primary leg of the spread)
-    rv_col = f"rv_{name_a}"
+    # Drive CIR from realised variance of the SPREAD (dZ^2 per day) when
+    # available — this matches the model (CIR drives variance of Z, not of
+    # the individual legs). Falls back to leg A's RV if rv_spread is missing
+    # (legacy daily_rv.csv files predate the spread RV pipeline). The
+    # single-leg fallback is the source of the alpha_cir = 200 issue
+    # diagnosed in notes/tsrv_failure_analysis.md.
+    if "rv_spread" in rv_df.columns:
+        rv_col = "rv_spread"
+        print(f"  RV column for CIR: rv_spread (correct — drives spread variance)")
+    else:
+        rv_col = f"rv_{name_a}"
+        print(f"  RV column for CIR: {rv_col} (LEGACY single-leg fallback — "
+              f"rebuild daily_rv.csv via recompute_daily_rv_spread.py to fix alpha_cir)")
 
     # Get unique trading dates from hourly data
     all_dates = sorted(df["date"].unique())
