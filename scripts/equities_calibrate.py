@@ -383,19 +383,36 @@ def calibrate_pair(
         rv_dates_raw = rv_df["date"].values
         rv_dates = [pd.Timestamp(d).date() for d in rv_dates_raw]
         rv_date_array = np.array([date_to_idx.get(d, -1) for d in rv_dates])
-        # Drive CIR from realised variance of the SPREAD (dZ^2 per day) when
-        # available — this matches the model (CIR drives variance of Z, not
-        # of the individual legs). Falls back to leg A's RV if rv_spread is
-        # missing (legacy daily_rv.csv files predate the spread RV pipeline).
-        # The single-leg fallback is the source of the alpha_cir = 200 issue
-        # diagnosed in notes/tsrv_failure_analysis.md.
-        if "rv_spread" in rv_df.columns:
+        # Drive CIR from realised variance of the SPREAD when available —
+        # see historical_calibrate.py for the rationale. Selection priority:
+        #   1. rv_spread_5d (5-day non-overlapping blocks; dt=5/252)
+        #   2. rv_spread (daily; dt=1/252)
+        #   3. rv_a (legacy single-leg; alpha_cir = 200 source)
+        n_block = int(rv_df["rv_spread_5d"].notna().sum()) if "rv_spread_5d" in rv_df.columns else 0
+        if n_block >= 30:
+            rv_a = rv_df["rv_spread_5d"].values
+            cir_dt = 5.0 / 252.0
+            cir_annualization = 252.0 / 5.0
+            print(f"  RV column for CIR: rv_spread_5d (5-day blocks, n_blocks={n_block}, "
+                  f"dt=5/252, annualisation={cir_annualization:.2f})")
+        elif "rv_spread" in rv_df.columns:
             rv_a = rv_df["rv_spread"].values
-            print(f"  RV column for CIR: rv_spread (correct — drives spread variance)")
+            cir_dt = 1.0 / 252.0
+            cir_annualization = 252.0
+            print(f"  RV column for CIR: rv_spread (daily; correct — drives spread variance)")
         else:
             rv_a = rv_df["rv_a"].values
+            cir_dt = 1.0 / 252.0
+            cir_annualization = 252.0
             print(f"  RV column for CIR: rv_a (LEGACY single-leg fallback — "
                   f"rebuild daily_rv.csv via recompute_daily_rv_spread.py to fix alpha_cir)")
+        # Name of the column actually selected — used downstream to relax
+        # the minimum-observation thresholds when the column is sparse
+        # (block-aggregated).
+        rv_col_name = (
+            "rv_spread_5d" if (n_block >= 30) else
+            ("rv_spread" if "rv_spread" in rv_df.columns else "rv_a")
+        )
         rv_b = rv_df["rv_b"].values
 
     # --- Pre-group intraday by date ---
@@ -531,10 +548,13 @@ def calibrate_pair(
                 rv_struct = rv_a[rv_mask]
                 rv_struct = rv_struct[~np.isnan(rv_struct)]
 
-                if len(rv_struct) >= 30:
-                    rv_annual_s = rv_struct * 252.0
+                # Block RV columns are sparse (1 obs every block_size days),
+                # so the structural-window threshold is relaxed accordingly.
+                min_rv_struct = 20 if rv_col_name.startswith("rv_spread_") else 30
+                if len(rv_struct) >= min_rv_struct:
+                    rv_annual_s = rv_struct * cir_annualization
                     try:
-                        cir_mle = calibrate_cir_mle_exact(rv_annual_s, dt=1.0 / 252)
+                        cir_mle = calibrate_cir_mle_exact(rv_annual_s, dt=cir_dt)
                         current_cir_structural = {
                             **cir_mle,
                             "alpha_cir_uncorrected": cir_mle["alpha_cir"],
@@ -622,8 +642,9 @@ def calibrate_pair(
             rv_window_vals = rv_a[rv_win_mask]
             rv_window_vals = rv_window_vals[~np.isnan(rv_window_vals)]
 
-            if len(rv_window_vals) >= 10:
-                rv_annual = rv_window_vals * 252.0
+            min_rv_window = 6 if rv_col_name.startswith("rv_spread_") else 10
+            if len(rv_window_vals) >= min_rv_window:
+                rv_annual = rv_window_vals * cir_annualization
                 cir = calibrate_cir_moments(rv_annual)
 
         # Use structural CIR alpha if available

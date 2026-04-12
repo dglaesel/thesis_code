@@ -413,6 +413,112 @@ def compute_daily_spread_rv(
     return pd.DataFrame(out_rows)
 
 
+def compute_block_spread_rv(
+    daily_rv_df: "pd.DataFrame",
+    rv_col: str = "rv_spread",
+    date_col: str = "trading_date",
+    block_size: int = 5,
+    min_days_per_block: int = 4,
+) -> "pd.DataFrame":
+    """Aggregate daily spread RV into non-overlapping K-trading-day blocks.
+
+    The fundamental fix for the alpha_cir = 200 issue is to switch the CIR
+    MLE input from single-leg RV to spread RV. The SECONDARY fix — needed
+    when daily spread RV is still microstructure-noise-contaminated (as
+    seen on petroleum 5-min data, where rho_1(rv_spread) = 0.73 instead
+    of the literature ~0.85-0.95) — is to aggregate the daily spread RV
+    into non-overlapping multi-day blocks. Each block sums dZ^2 over
+    `block_size` consecutive trading days, which integrates through
+    intra-week microstructure noise without violating the IID-noise
+    assumption that killed TSRV (Section 3 of notes/tsrv_failure_analysis.md).
+
+    Parameters
+    ----------
+    daily_rv_df : DataFrame with daily spread RV. Must contain `date_col`
+        and `rv_col`. Order is preserved (the function sorts internally).
+    rv_col : column name of the daily spread RV to aggregate (default
+        "rv_spread"; the column produced by compute_daily_spread_rv).
+    date_col : column name of the per-row trading date.
+    block_size : block length in trading days (default 5 = weekly).
+    min_days_per_block : minimum number of valid (non-NaN) days in a
+        block for the block to be kept. Blocks with fewer valid days
+        get rv_spread_{block_size}d = NaN.
+
+    Returns
+    -------
+    DataFrame with columns
+        {date_col}                : trading date (string)
+        rv_spread_{block_size}d   : block sum of rv_spread, set on the
+                                    LAST date of each non-overlapping block
+                                    and NaN elsewhere.
+        n_days_{block_size}d      : number of valid days in the block
+                                    (0 on non-block-end rows).
+
+    Notes
+    -----
+    - Blocks are non-overlapping. Trading day i (0-indexed, within the
+      sorted unique-date series) belongs to block ⌊i / block_size⌋.
+    - For partial blocks (n_valid < block_size but >= min_days_per_block),
+      the sum is rescaled by block_size / n_valid so the column has a
+      uniform per-block magnitude. This matches the standard HAR-RV
+      handling of partial weeks.
+    - When this column is consumed by the CIR MLE, the corresponding
+      timestep is dt = block_size / 252 (e.g. 5/252 for weekly), and
+      the annualisation factor is 252 / block_size (= 50.4 for weekly).
+      The calibration scripts auto-detect this column and switch dt
+      accordingly.
+    """
+    import pandas as pd
+
+    block_col = f"rv_spread_{block_size}d"
+    n_col = f"n_days_{block_size}d"
+
+    df = daily_rv_df[[date_col, rv_col]].copy()
+    df[date_col] = df[date_col].astype(str).str[:10]
+    df = df.sort_values(date_col).reset_index(drop=True)
+
+    n = len(df)
+    rv = df[rv_col].to_numpy(dtype=float)
+
+    out_block = np.full(n, np.nan, dtype=float)
+    out_n = np.zeros(n, dtype=int)
+
+    n_full_blocks = 0
+    n_partial_blocks = 0
+    n_dropped_blocks = 0
+
+    for start in range(0, n, block_size):
+        end = min(start + block_size, n)  # exclusive
+        block_rv = rv[start:end]
+        valid = block_rv[np.isfinite(block_rv)]
+        n_valid = int(len(valid))
+
+        if n_valid < min_days_per_block:
+            n_dropped_blocks += 1
+            continue
+
+        block_sum = float(np.sum(valid))
+        if n_valid < block_size:
+            # Rescale partial block to the full block_size equivalent
+            block_sum = block_sum * (block_size / float(n_valid))
+            n_partial_blocks += 1
+        else:
+            n_full_blocks += 1
+
+        out_block[end - 1] = block_sum
+        out_n[end - 1] = n_valid
+
+    df[block_col] = out_block
+    df[n_col] = out_n
+
+    print(f"    block RV (size={block_size}): "
+          f"{n_full_blocks} full + {n_partial_blocks} partial = "
+          f"{n_full_blocks + n_partial_blocks} kept; "
+          f"{n_dropped_blocks} dropped (< {min_days_per_block} valid days)")
+
+    return df[[date_col, block_col, n_col]]
+
+
 def calibrate_cir_mle(
     rv_series: np.ndarray,
     dt: float = 1.0 / 252,

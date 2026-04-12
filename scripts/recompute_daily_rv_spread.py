@@ -81,7 +81,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from historical_data import compute_daily_spread_rv
+from historical_data import compute_daily_spread_rv, compute_block_spread_rv
 
 
 # ===========================================================================
@@ -219,16 +219,41 @@ def recompute_petroleum_spread_rv(
     if rho1 > 0.85:
         print(f"    ✓  alpha should drop to literature range (5-15)")
     elif rho1 > 0.65:
-        print(f"    ?  partial improvement — alpha likely 30-80")
+        print(f"    ?  partial improvement — 5-day block aggregation should fix")
     elif rho1 > 0.45:
-        print(f"    ?  marginal improvement — same ballpark as legacy")
+        print(f"    ?  marginal improvement — relying on 5-day block aggregation")
     else:
-        print(f"    ✗  spread RV still highly noisy — consider 5-day blocks")
+        print(f"    ✗  spread RV still highly noisy — relying on 5-day blocks")
+
+    # ----- 5-day non-overlapping block aggregation -----
+    # Aggregates daily rv_spread into rv_spread_5d. Sparse — only the
+    # last day of each block has a value. The calibration script
+    # auto-detects rv_spread_5d and switches dt = 5/252.
+    print()
+    print("  computing rv_spread_5d (non-overlapping 5-day blocks)...")
+    block_df = compute_block_spread_rv(
+        merged_rv, rv_col="rv_spread", date_col="trading_date",
+        block_size=5, min_days_per_block=4,
+    )
+    merged_rv = merged_rv.merge(block_df, on="trading_date", how="left")
+
+    rv_5d_vals = merged_rv["rv_spread_5d"].dropna().values
+    if len(rv_5d_vals) >= 10:
+        rho1_5d = _ar1(rv_5d_vals)
+        print(f"  rv_spread_5d: n_blocks={len(rv_5d_vals)}  "
+              f"mean={rv_5d_vals.mean():.6f}  std={rv_5d_vals.std():.6f}  "
+              f"rho_1={rho1_5d:.4f}")
+        print(f"    (with dt=5/252, rho_1=exp(-alpha*5/252) so:")
+        print(f"     rho_1=0.90 => alpha~5,  rho_1=0.80 => alpha~11,  rho_1=0.70 => alpha~18)")
+    else:
+        rho1_5d = float("nan")
+        print(f"  rv_spread_5d: only {len(rv_5d_vals)} blocks — too few to estimate rho_1")
 
     if dry_run:
         print()
         print("  DRY RUN: not writing daily_rv.csv")
         return {"rho1_spread": float(rho1),
+                "rho1_spread_5d": float(rho1_5d),
                 "spread_mean": float(rv_spread_vals.mean()),
                 "spread_std": float(rv_spread_vals.std())}
 
@@ -245,6 +270,7 @@ def recompute_petroleum_spread_rv(
     print(f"  columns: {list(merged_rv.columns)}")
 
     return {"rho1_spread": float(rho1),
+            "rho1_spread_5d": float(rho1_5d),
             "spread_mean": float(rv_spread_vals.mean()),
             "spread_std": float(rv_spread_vals.std())}
 
@@ -276,8 +302,18 @@ def recompute_equities_spread_rv(
         raise ValueError(f"--pair must be ticker_ticker form (got {pair!r})")
     ticker_a, ticker_b = pair.split("_", 1)
 
+    # The equities calibrations.json actually lives at
+    # results/equities/{pair}/15min/calibrations.json (NOT under data/...).
+    # Older paths under {out_dir}/{pair}/15min are kept as fallback.
     if cal_path is None:
-        cal_path = os.path.join(out_dir, pair, "15min", "calibrations.json")
+        primary = os.path.join("results", "equities", pair, "15min", "calibrations.json")
+        legacy  = os.path.join(out_dir, pair, "15min", "calibrations.json")
+        if os.path.exists(primary):
+            cal_path = primary
+        elif os.path.exists(legacy):
+            cal_path = legacy
+        else:
+            cal_path = primary  # use primary in the FileNotFoundError below
 
     raw_a = os.path.join(raw_dir, f"{ticker_a}.csv")
     raw_b = os.path.join(raw_dir, f"{ticker_b}.csv")
@@ -404,14 +440,38 @@ def recompute_equities_spread_rv(
     if rho1 > 0.85:
         print(f"    ✓  alpha should drop to literature range")
     elif rho1 > 0.65:
-        print(f"    ?  partial improvement — alpha likely 30-80")
+        print(f"    ?  partial improvement — 5-day block aggregation should fix")
     else:
-        print(f"    ✗  spread RV still highly noisy")
+        print(f"    ✗  spread RV still highly noisy — relying on 5-day blocks")
+
+    # ----- 5-day non-overlapping block aggregation -----
+    # Equities branch uses "date" as the trading-date column (not
+    # "trading_date" like petroleum).
+    print()
+    print("  computing rv_spread_5d (non-overlapping 5-day blocks)...")
+    block_df = compute_block_spread_rv(
+        merged_rv, rv_col="rv_spread", date_col="date",
+        block_size=5, min_days_per_block=4,
+    )
+    merged_rv = merged_rv.merge(block_df, on="date", how="left")
+
+    rv_5d_vals = merged_rv["rv_spread_5d"].dropna().values
+    if len(rv_5d_vals) >= 10:
+        rho1_5d = _ar1(rv_5d_vals)
+        print(f"  rv_spread_5d: n_blocks={len(rv_5d_vals)}  "
+              f"mean={rv_5d_vals.mean():.6f}  std={rv_5d_vals.std():.6f}  "
+              f"rho_1={rho1_5d:.4f}")
+        print(f"    (with dt=5/252, rho_1=exp(-alpha*5/252) so:")
+        print(f"     rho_1=0.90 => alpha~5,  rho_1=0.80 => alpha~11,  rho_1=0.70 => alpha~18)")
+    else:
+        rho1_5d = float("nan")
+        print(f"  rv_spread_5d: only {len(rv_5d_vals)} blocks — too few to estimate rho_1")
 
     if dry_run:
         print()
         print("  DRY RUN: not writing daily_rv.csv")
         return {"rho1_spread": float(rho1),
+                "rho1_spread_5d": float(rho1_5d),
                 "spread_mean": float(rv_spread_vals.mean()),
                 "spread_std": float(rv_spread_vals.std())}
 
@@ -427,6 +487,7 @@ def recompute_equities_spread_rv(
     print(f"  columns: {list(merged_rv.columns)}")
 
     return {"rho1_spread": float(rho1),
+            "rho1_spread_5d": float(rho1_5d),
             "spread_mean": float(rv_spread_vals.mean()),
             "spread_std": float(rv_spread_vals.std())}
 
@@ -462,7 +523,8 @@ def main() -> int:
     p.add_argument("--equities-raw-dir", default="data/equities/databento_1m")
     p.add_argument("--equities-out-dir", default="data/equities/processed")
     p.add_argument("--equities-cal-path", default=None,
-                   help="defaults to {out_dir}/{pair}/15min/calibrations.json")
+                   help="defaults to results/equities/{pair}/15min/calibrations.json "
+                        "(falls back to {out_dir}/{pair}/15min/calibrations.json)")
     p.add_argument("--dry-run", action="store_true",
                    help="Print stats but don't write")
     args = p.parse_args()
