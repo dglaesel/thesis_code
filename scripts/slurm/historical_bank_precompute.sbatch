@@ -4,8 +4,9 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=10
-#SBATCH --mem=120G
+#SBATCH --mem=48G
 #SBATCH --time=12:00:00
+#SBATCH --exclude=uc3n001
 #SBATCH --output=results/slurm/hist_bank_precompute_%j.out
 #SBATCH --error=results/slurm/hist_bank_precompute_%j.err
 
