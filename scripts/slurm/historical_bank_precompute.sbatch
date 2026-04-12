@@ -39,9 +39,10 @@ export NUMEXPR_NUM_THREADS=1
 
 # --- Configuration ---
 RESULTS_DIR=${RESULTS_DIR:-results/historical}
-CONFIG_DIR=${CONFIG_DIR:-config/historical_bank_configs}
+CONFIG_DIR=${CONFIG_DIR:-config/petroleum_qmax_configs}
 GRID_JSON="${RESULTS_DIR}/petroleum/param_grid.json"
-WINDOWS=${WINDOWS:-5,20,50}
+BASE_CONFIG=${BASE_CONFIG:-config/historical_bank_qmax.yaml}
+WINDOWS=${WINDOWS:-3,7,35}
 MAX_PARALLEL=${MAX_PARALLEL:-8}
 SEED_LIST=(0 1 2)
 LEVEL=L1
@@ -82,7 +83,7 @@ for gp in g['grid_points']:
 echo "[setup] Generating per-grid-point configs..."
 python scripts/historical_bank_generate_configs.py \
     --grid "${GRID_JSON}" \
-    --base-config config/historical_bank.yaml \
+    --base-config "${BASE_CONFIG}" \
     --out-dir "${CONFIG_DIR}"
 echo "[check] All ${N_GRID} config files generated"
 
@@ -117,7 +118,7 @@ for (( i=0; i<N_GRID; i++ )); do
                 --integrator "${INTEGRATOR}" \
                 --H "${H}" --seed "${SEED}" \
                 --windows "${WINDOWS}" \
-                --run-id "hist_bank_gp${IDX}" \
+                --run-id "petro_qm_gp${IDX}" \
                 --force
             echo "[precompute] gp_${IDX} seed=${SEED} done $(date +%H:%M:%S)"
         ) &

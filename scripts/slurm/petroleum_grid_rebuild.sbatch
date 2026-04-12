@@ -55,7 +55,7 @@ CAL_PATH="${RESULTS_DIR}/petroleum/calibrations.json"
 IS_CUTOFF="2021-01-01"
 QMAX_CONFIG="config/historical_bank_qmax.yaml"
 CONFIG_DIR="config/petroleum_qmax_configs"
-TASKLIST="${RESULTS_DIR}/petroleum/tasklist_qmax.txt"
+TASKLIST="config/petroleum_qmax_tasklist.txt"
 
 banner () {
     echo ""
