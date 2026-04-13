@@ -6,6 +6,7 @@
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=16G
 #SBATCH --time=24:00:00
+#SBATCH --exclude=uc3n001,uc3n022,uc3n048,uc3n062
 #SBATCH --array=0-24%25
 #SBATCH --output=results/slurm/lstm_t1_%A_%a.out
 #SBATCH --error=results/slurm/lstm_t1_%A_%a.err

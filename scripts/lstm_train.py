@@ -49,7 +49,7 @@ def _parse_args() -> argparse.Namespace:
                          "via v_bar_from_H (matching the signature policy).")
     p.add_argument("--Q0", type=float, default=0.0)
     p.add_argument("--num-epochs", type=int, default=500)
-    p.add_argument("--batch-size", type=int, default=4096)
+    p.add_argument("--batch-size", type=int, default=2048)
     p.add_argument("--eval-every", type=int, default=20)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--lr-patience", type=int, default=15)

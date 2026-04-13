@@ -4,10 +4,10 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=2
-#SBATCH --mem=8G
+#SBATCH --mem=14G
 #SBATCH --time=04:00:00
 #SBATCH --array=0-49%40
-#SBATCH --exclude=uc3n001
+#SBATCH --exclude=uc3n001,uc3n022,uc3n048,uc3n062
 #SBATCH --output=results/slurm/eqm_pre_%A_%a.out
 #SBATCH --error=results/slurm/eqm_pre_%A_%a.err
 
