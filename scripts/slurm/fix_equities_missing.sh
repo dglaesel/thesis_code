@@ -32,7 +32,9 @@ for task_idx, line in enumerate(tasklist):
     ht = f'{H:.6f}'.rstrip('0').rstrip('.').replace('.','p')
 
     feat_dir = f'${FEAT_ROOT}/eq_vma_qm_gp{idx_str}/tier_T2/level_L1/H_{ht}/seed_{seed}/integrator_exact'
-    has_logsig = os.path.exists(f'{feat_dir}/pool_logsig_N4_fp32.npy')
+    has_prefix = os.path.exists(f'{feat_dir}/pool_logsig_N4_fp32.npy')
+    has_windows = all(os.path.exists(f'{feat_dir}/pool_logsig_N4_w{w}_fp32.npy') for w in [12, 26, 130])
+    has_logsig = has_prefix and has_windows
     has_train = os.path.exists(f'${RUNS_ROOT}/eq_vma_qm_gp{idx_str}/tier_T2/level_L1/H_{ht}/seed_{seed}/integrator_exact/N_4/arch_adnn/summary.json')
 
     if not has_logsig:
