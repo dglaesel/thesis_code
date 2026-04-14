@@ -55,4 +55,4 @@ echo "Missing tasks: ${N_MISSING} / ${TASK_IDX}"
 echo "Array spec:    --array=${MISSING_INDICES}"
 echo ""
 
-sbatch --array="${MISSING_INDICES}" --exclude=uc3n001 --mem=24G "${SBATCH_SCRIPT}"
+sbatch --array="${MISSING_INDICES}" --exclude=uc3n001,uc3n022,uc3n048,uc3n062 --mem=16G --time=18:00:00 "${SBATCH_SCRIPT}"

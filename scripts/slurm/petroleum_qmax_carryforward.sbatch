@@ -6,6 +6,7 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
 #SBATCH --time=4:00:00
+#SBATCH --exclude=uc3n001,uc3n022,uc3n048,uc3n062
 #SBATCH --output=results/slurm/pt_cf_%j.out
 #SBATCH --error=results/slurm/pt_cf_%j.err
 
