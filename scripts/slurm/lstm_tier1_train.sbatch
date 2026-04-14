@@ -4,7 +4,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=2
-#SBATCH --mem=16G
+#SBATCH --mem=24G
 #SBATCH --time=24:00:00
 #SBATCH --exclude=uc3n001,uc3n022,uc3n048,uc3n062
 #SBATCH --array=0-24%25

@@ -503,22 +503,15 @@ def rollout_recurrent(
     params: Phase2Params,
     save_paths: bool = False,
     Q0: torch.Tensor | None = None,
-    checkpoint_every: int = 50,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """Roll out dynamics for a recurrent policy (e.g. LSTM).
 
     The policy receives (z_k, t_k) at each step and maintains internal
-    hidden state.  No precomputed features are needed.
+    hidden state.  No precomputed features are needed.  Full BPTT
+    through all K steps — no truncation or checkpointing.
 
     Same objective as rollout_objective:
         J = W_T - alpha * Q_T^2 - phi * integral(Q^2 dt)
-
-    Gradient checkpointing: to reduce the O(K) autograd memory to
-    O(K / checkpoint_every), we detach the LSTM hidden state every
-    ``checkpoint_every`` steps and recompute the forward pass for
-    those segments during backward.  This trades ~20% extra compute
-    for ~10x memory reduction (e.g. 6 GB -> 0.6 GB at K=500,
-    checkpoint_every=50).  Set checkpoint_every=0 to disable.
     """
     M, K_plus_1 = Z.shape
     dt = params.T / params.K
@@ -537,52 +530,22 @@ def rollout_recurrent(
         Q_path[:, 0] = Q
 
     policy.reset(M, device=Z.device)
-    use_checkpointing = checkpoint_every > 0 and not save_paths
 
-    def _segment_forward(seg_start: int, seg_end: int, Q_in, W_in, rq2_in, to_in):
-        """Forward pass for one segment of the rollout."""
-        Q_s, W_s, rq2_s, to_s = Q_in, W_in, rq2_in, to_in
-        for k in range(seg_start, seg_end):
-            t_k = torch.full((M, 1), k * dt, dtype=torch.float64, device=Z.device)
-            x_k = torch.cat([Z[:, k:k+1], t_k], dim=1)
-            raw_v = policy(x_k)
-            v_k = torch.clamp(raw_v, -params.v_bar, params.v_bar)
-            dZ_k = Z[:, k + 1] - Z[:, k]
-            rq2_s = rq2_s + Q_s * Q_s * dt
-            to_s = to_s + torch.abs(v_k) * dt
-            W_s = W_s + Q_s * dZ_k - params.eta * v_k * v_k * dt - params.c * torch.abs(v_k) * dt
-            Q_s = Q_s + v_k * dt
-        return Q_s, W_s, rq2_s, to_s
+    for k in range(params.K):
+        t_k = torch.full((M, 1), k * dt, dtype=torch.float64, device=Z.device)
+        x_k = torch.cat([Z[:, k:k+1], t_k], dim=1)
+        raw_v = policy(x_k)
+        v_k = torch.clamp(raw_v, -params.v_bar, params.v_bar)
+        dZ_k = Z[:, k + 1] - Z[:, k]
 
-    if use_checkpointing:
-        from torch.utils.checkpoint import checkpoint as torch_checkpoint
-        for seg_start in range(0, params.K, checkpoint_every):
-            seg_end = min(seg_start + checkpoint_every, params.K)
-            # Detach hidden state at segment boundary to bound the graph
-            if seg_start > 0:
-                policy._h = policy._h.detach()
-                policy._c = policy._c.detach()
-            Q, W, running_q2, turnover = torch_checkpoint(
-                _segment_forward, seg_start, seg_end,
-                Q, W, running_q2, turnover,
-                use_reentrant=False,
-            )
-    else:
-        for k in range(params.K):
-            t_k = torch.full((M, 1), k * dt, dtype=torch.float64, device=Z.device)
-            x_k = torch.cat([Z[:, k:k+1], t_k], dim=1)
-            raw_v = policy(x_k)
-            v_k = torch.clamp(raw_v, -params.v_bar, params.v_bar)
-            dZ_k = Z[:, k + 1] - Z[:, k]
+        running_q2 = running_q2 + Q * Q * dt
+        turnover = turnover + torch.abs(v_k) * dt
+        W = W + Q * dZ_k - params.eta * v_k * v_k * dt - params.c * torch.abs(v_k) * dt
+        Q = Q + v_k * dt
 
-            running_q2 = running_q2 + Q * Q * dt
-            turnover = turnover + torch.abs(v_k) * dt
-            W = W + Q * dZ_k - params.eta * v_k * v_k * dt - params.c * torch.abs(v_k) * dt
-            Q = Q + v_k * dt
-
-            if save_paths:
-                W_path[:, k + 1] = W
-                Q_path[:, k + 1] = Q
+        if save_paths:
+            W_path[:, k + 1] = W
+            Q_path[:, k + 1] = Q
 
     J_path = W - params.alpha * (Q * Q) - params.phi * running_q2
     if not torch.isfinite(J_path).all():
