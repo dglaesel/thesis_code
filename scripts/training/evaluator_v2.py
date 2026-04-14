@@ -237,6 +237,7 @@ class RolloutContext:
     overlay: Any
     dynamics: DynamicsConfig
     alpha_terminal: float               # 0 mid-stream / dyn.alpha at final
+    v_bar_scale: float = 1.0            # carry-forward momentum filter scaling
 
 
 class Strategy(abc.ABC):
@@ -443,7 +444,7 @@ class _BaselineRolloutMixin:
 
             v_k = decision_fn(k, Q, ctx)
             v_k = self._clamp_action(  # type: ignore[attr-defined]
-                v_k, Q, dyn.v_bar, dt, dyn.q_max,
+                v_k, Q, dyn.v_bar * ctx.v_bar_scale, dt, dyn.q_max,
             )
 
             dZ = float(ctx.z_np[0, k + 1] - ctx.z_np[0, k])
@@ -617,7 +618,7 @@ class SignaturePolicyStrategy(Strategy):
         current_date: str | None = None
         policy = None
         features = None
-        effective_v_bar = dyn.v_bar
+        effective_v_bar = dyn.v_bar * ctx.v_bar_scale
         gp_idx = -1
         n_recals = 0
         logger = DayLogger()
@@ -646,7 +647,7 @@ class SignaturePolicyStrategy(Strategy):
                     )
                     effective_v_bar = (
                         0.0 if not decision_overlay.trade
-                        else dyn.v_bar * decision_overlay.sizing
+                        else dyn.v_bar * decision_overlay.sizing * ctx.v_bar_scale
                     )
                     entry = self.bank.get(new_gp_idx)
                     if entry is not None:
@@ -1023,18 +1024,25 @@ class EpisodicEvaluator(WalkForwardEvaluator):
 class CarryForwardEvaluator(WalkForwardEvaluator):
     mode_name = "carryforward"
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, inventory_decay_lambda: float = 0.0,
+                 momentum_window: int = 0, momentum_threshold: float = 0.0,
+                 **kwargs):
         super().__init__(*args, **kwargs)
         self._Q: dict[str, float] = {s.name: 0.0 for s in self.strategies}
         self._W_dollar: dict[str, float] = {s.name: 0.0 for s in self.strategies}
         self._W_spread: dict[str, float] = {s.name: 0.0 for s in self.strategies}
         self._rq2: dict[str, float] = {s.name: 0.0 for s in self.strategies}
+        # Carry-forward overlays (opt-in, both default off)
+        self.inventory_decay_lambda = inventory_decay_lambda
+        self.momentum_window = momentum_window
+        self.momentum_threshold = momentum_threshold
+        self._ep_W_history: dict[str, list[float]] = {s.name: [] for s in self.strategies}
 
     def _rollout_episode(self, episode_idx, n_episodes, ctx, carryover, *,
                           prev_beta_ep):
+        import math as _math
         is_final = (episode_idx == n_episodes - 1)
         alpha_terminal = self.dynamics.alpha if is_final else 0.0
-        ctx = RolloutContext(**{**ctx.__dict__, "alpha_terminal": alpha_terminal})
 
         d_beta = (ctx.beta_ep - prev_beta_ep) if prev_beta_ep is not None else 0.0
 
@@ -1055,13 +1063,30 @@ class CarryForwardEvaluator(WalkForwardEvaluator):
             W_spread_in = self._W_spread[s.name]
             rq2_in = self._rq2[s.name]
 
+            # --- Momentum filter: scale v_bar when rolling Sharpe is negative ---
+            vbs = 1.0
+            if self.momentum_window > 0 and len(self._ep_W_history[s.name]) >= self.momentum_window:
+                recent = self._ep_W_history[s.name][-self.momentum_window:]
+                arr = np.array(recent)
+                roll_sharpe = float(arr.mean() / (arr.std() + 1e-10))
+                if roll_sharpe < self.momentum_threshold:
+                    vbs = 0.5 if roll_sharpe > -0.5 else 0.1
+                row[f"{s.name}_momentum_sharpe"] = round(roll_sharpe, 4)
+                row[f"{s.name}_v_bar_scale"] = round(vbs, 2)
+
+            ctx_s = RolloutContext(**{
+                **ctx.__dict__,
+                "alpha_terminal": alpha_terminal,
+                "v_bar_scale": vbs,
+            })
+
             # Rebalancing cost when β changes between episodes
             #   |Q · Δβ| spread units of RB-leg trading at full c, current price
             rebal_cost = abs(Q_in * d_beta) * c_dollar_t
             W_dollar_in_after_rebal = W_dollar_in - rebal_cost
 
             r = s.rollout(
-                ctx,
+                ctx_s,
                 Q_init=Q_in,
                 W_init_dollar=W_dollar_in_after_rebal,
                 W_init_spread=W_spread_in,
@@ -1076,11 +1101,26 @@ class CarryForwardEvaluator(WalkForwardEvaluator):
             ep_W_dollar = r.W_T_dollar - W_dollar_in_after_rebal
             ep_W_spread = r.W_T_spread - W_spread_in
 
-            row[f"{s.name}_W_cumulative"] = float(r.W_T_dollar)        # PRIMARY: $
-            row[f"{s.name}_W_episode"] = float(ep_W_dollar)             # PRIMARY: $
-            row[f"{s.name}_W_spread_cumulative"] = float(r.W_T_spread)  # diagnostic
+            # Track episode return for momentum filter
+            self._ep_W_history[s.name].append(ep_W_dollar)
+
+            # --- Inventory decay: force partial liquidation at episode boundary ---
+            if self.inventory_decay_lambda > 0 and not is_final:
+                Q_old = self._Q[s.name]
+                Q_new = Q_old * _math.exp(-self.inventory_decay_lambda)
+                decay_amount = abs(Q_old - Q_new)
+                decay_cost = decay_amount * c_dollar_t
+                self._Q[s.name] = Q_new
+                self._W_dollar[s.name] -= decay_cost
+                row[f"{s.name}_decay_cost_dollar"] = float(decay_cost)
+                row[f"{s.name}_Q_after_decay"] = round(float(Q_new), 6)
+
+            # Use self._W_dollar / self._Q which reflect any post-rollout decay
+            row[f"{s.name}_W_cumulative"] = float(self._W_dollar[s.name])  # PRIMARY: $
+            row[f"{s.name}_W_episode"] = float(ep_W_dollar)                # PRIMARY: $
+            row[f"{s.name}_W_spread_cumulative"] = float(r.W_T_spread)     # diagnostic
             row[f"{s.name}_W_spread_episode"] = float(ep_W_spread)
-            row[f"{s.name}_Q_T"] = float(r.Q_T)
+            row[f"{s.name}_Q_T"] = float(self._Q[s.name])
             row[f"{s.name}_J_episode_only"] = float(
                 ep_W_spread - self.dynamics.phi * (r.running_q2 - rq2_in),
             )

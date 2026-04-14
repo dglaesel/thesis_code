@@ -96,6 +96,19 @@ def _parse_args() -> argparse.Namespace:
                          "LSTM bank — STUB, currently raises NotImplementedError.")
     p.add_argument("--modes", type=str, default="episodic,carryforward",
                     help="Comma-separated modes to run: episodic,carryforward,both.")
+    # Carry-forward overlays (opt-in, leave unset for baseline eval)
+    p.add_argument("--inventory-decay", type=float, default=0.0,
+                    help="Inventory decay lambda at episode boundary "
+                         "(0 = off). E.g. 0.05, 0.10, 0.20.")
+    p.add_argument("--momentum-window", type=int, default=0,
+                    help="Rolling episode window for momentum filter "
+                         "(0 = off). E.g. 20.")
+    p.add_argument("--momentum-threshold", type=float, default=0.0,
+                    help="Rolling Sharpe threshold below which v_bar is scaled "
+                         "down (default 0.0).")
+    p.add_argument("--output-tag", type=str, default=None,
+                    help="Tag appended to output filenames, e.g. "
+                         "'decay_0.10' → carryforward_overlay_none_decay_0.10.json")
     return p.parse_args()
 
 
@@ -160,10 +173,11 @@ def _build_strategies(
     return strategies
 
 
-def _write_output(output_dir: str, mode: str, result: dict) -> str:
+def _write_output(output_dir: str, mode: str, result: dict,
+                   tag: str | None = None) -> str:
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    fname = f"{mode}_overlay_none.json"
+    fname = f"{mode}_overlay_none{'_' + tag if tag else ''}.json"
     fpath = out_dir / fname
     with open(fpath, "w") as f:
         json.dump(result, f, indent=2, default=str)
@@ -275,10 +289,23 @@ def main() -> int:
         print("\n" + "=" * 70)
         print(" RUNNING CARRY-FORWARD EVALUATOR")
         print("=" * 70)
+        cf_extras = {}
+        if args.inventory_decay > 0:
+            cf_extras["inventory_decay_lambda"] = args.inventory_decay
+            print(f"  [overlay] inventory decay λ={args.inventory_decay}")
+        if args.momentum_window > 0:
+            cf_extras["momentum_window"] = args.momentum_window
+            cf_extras["momentum_threshold"] = args.momentum_threshold
+            print(f"  [overlay] momentum filter N={args.momentum_window} "
+                  f"threshold={args.momentum_threshold}")
         # Fresh CarryForward instance (separate carry state from episodic)
-        cf_ev = CarryForwardEvaluator(eval_cfg, dynamics, strategies, signature_bank=sig_bank)
+        cf_ev = CarryForwardEvaluator(
+            eval_cfg, dynamics, strategies, signature_bank=sig_bank,
+            **cf_extras,
+        )
         carryforward_result = cf_ev.run()
-        out_path = _write_output(args.output_dir, "carryforward", carryforward_result)
+        out_path = _write_output(args.output_dir, "carryforward",
+                                  carryforward_result, tag=args.output_tag)
         print(f"\n  Saved: {out_path}")
         _print_headline("carryforward", carryforward_result)
 
