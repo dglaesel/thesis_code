@@ -281,6 +281,8 @@ class EvalConfig:
     windows: tuple[int, ...] = (5, 20, 50)
     seeds: tuple[int, ...] = (0, 1, 2)
     overlay_names: tuple[str, ...] = ("none",)
+    overlay_name: str = "none"             # per-run overlay (used by evaluator_v2)
+    overlay_kwargs: tuple = ()             # key-value pairs for overlay, e.g. ("threshold", 0.75)
     oos_start: str = "2021-01-01"
     run_id_prefix: str = "hist_bank_gp"
     feature_id_prefix: Optional[str] = None  # defaults to run_id_prefix

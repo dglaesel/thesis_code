@@ -109,6 +109,11 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--output-tag", type=str, default=None,
                     help="Tag appended to output filenames, e.g. "
                          "'decay_0.10' → carryforward_overlay_none_decay_0.10.json")
+    p.add_argument("--overlay", type=str, default="none",
+                    help="Overlay name: none, rho_gate, streamlined, segmented_sig")
+    p.add_argument("--overlay-kwargs", nargs="*", default=[],
+                    help="Key-value pairs for overlay constructor, e.g. "
+                         "threshold 0.75 require_d_positive true")
     return p.parse_args()
 
 
@@ -137,6 +142,8 @@ def _build_eval_config(args: argparse.Namespace, asset: AssetConfig) -> EvalConf
         windows=asset.windows_bars,
         seeds=tuple(sorted(int(s) for s in args.seeds.split(","))),
         overlay_names=("none",),
+        overlay_name=args.overlay,
+        overlay_kwargs=tuple(args.overlay_kwargs),
         oos_start=oos_start,
         run_id_prefix=args.run_id_prefix,
         feature_id_prefix=args.feature_id_prefix,

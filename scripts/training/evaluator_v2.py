@@ -643,7 +643,8 @@ class SignaturePolicyStrategy(Strategy):
                         cal, self.grid_matrix_std, self.grid_means, self.grid_stds,
                     )
                     decision_overlay = ctx.overlay.evaluate(
-                        ctx.z_np[0, :], k,  # use the frozen-spread window
+                        ctx.z_np[0, :], k,
+                        global_bar_idx=ctx.bar_start_global + k,
                     )
                     effective_v_bar = (
                         0.0 if not decision_overlay.trade
@@ -798,7 +799,30 @@ class WalkForwardEvaluator:
                 s.grid_points = grid_points
                 s.dim_n = dim_n
 
-        overlay = get_overlay("none")
+        overlay_name = getattr(self.eval_config, "overlay_name", "none")
+        if overlay_name == "segmented_sig":
+            from src.risk_overlay import SegmentedSignatureOverlay
+            raw_kw = getattr(self.eval_config, "overlay_kwargs", ())
+            overlay_kwargs = dict(zip(raw_kw[::2], raw_kw[1::2])) if raw_kw else {}
+            # Convert string values to proper types
+            for k in ("short_window", "long_window"):
+                if k in overlay_kwargs:
+                    overlay_kwargs[k] = int(overlay_kwargs[k])
+            for k in ("threshold", "sizing_when_blocked"):
+                if k in overlay_kwargs:
+                    overlay_kwargs[k] = float(overlay_kwargs[k])
+            if "require_d_positive" in overlay_kwargs:
+                overlay_kwargs["require_d_positive"] = str(overlay_kwargs["require_d_positive"]).lower() in ("true", "1", "yes")
+            overlay = SegmentedSignatureOverlay(
+                lp_a_full=lp_a_full,
+                lp_b_full=lp_b_full,
+                **overlay_kwargs,
+            )
+            print(f"  Overlay: segmented_sig (short_window={overlay.short_window}, "
+                  f"long_window={overlay.long_window}, threshold={overlay.threshold}, "
+                  f"require_d={overlay.require_d_positive})")
+        else:
+            overlay = get_overlay(overlay_name)
 
         carryover = self._episode_init_state()
         rows = []
