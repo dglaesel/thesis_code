@@ -44,30 +44,45 @@ def rolling_pca_residual(close_df, target="V", k=3, window=252, min_stocks=4):
     log_ret = log_ret.iloc[1:]  # drop first NaN row
 
     dates = log_ret.index
+    n_dates = len(dates)
+    n_tickers = len(all_tickers)
+
+    # Convert to numpy for speed — no pandas in the hot loop
+    ret_matrix = log_ret[all_tickers].values  # (n_dates, n_tickers)
+    is_valid = np.isfinite(ret_matrix)        # (n_dates, n_tickers)
+    target_idx = all_tickers.index(target)
+
+    # Precompute rolling validity: for each date, which tickers have a full
+    # window of valid data? Use a rolling sum of is_valid.
+    rolling_valid_count = np.zeros_like(is_valid, dtype=np.int32)
+    # cumsum trick: valid_count[end] - valid_count[end-window] = count in window
+    cumvalid = np.vstack([np.zeros((1, n_tickers), dtype=np.int32),
+                          np.cumsum(is_valid.astype(np.int32), axis=0)])
+    # rolling_ok[i, j] = True if ticker j has all-valid data in [i-window, i)
+    rolling_ok = np.zeros((n_dates, n_tickers), dtype=bool)
+    for i in range(window, n_dates):
+        rolling_ok[i] = (cumvalid[i] - cumvalid[i - window]) == window
+
     results = []
 
-    for end_idx in range(window, len(dates)):
-        date = dates[end_idx]
-        today_ret = log_ret.iloc[end_idx]
-
+    for end_idx in range(window, n_dates):
         # Target must be valid today
-        if not np.isfinite(today_ret[target]):
+        if not is_valid[end_idx, target_idx]:
             continue
 
-        win = log_ret.iloc[end_idx - window : end_idx]
-
-        # Only use stocks with full data in BOTH the window AND today's row
-        available = [
-            t for t in all_tickers
-            if win[t].notna().all() and np.isfinite(today_ret[t])
-        ]
-        if target not in available or len(available) < min_stocks:
+        # Stocks valid in both the window AND today
+        avail_mask = rolling_ok[end_idx] & is_valid[end_idx]
+        if not avail_mask[target_idx]:
+            continue
+        if avail_mask.sum() < min_stocks:
             continue
 
-        # PCA on ALL available stocks (including target) — Avellaneda & Lee
-        X_all = win[available].values      # (window, n_available)
-        y = win[target].values             # (window,)
-        target_col = available.index(target)
+        avail_cols = np.where(avail_mask)[0]
+        date = dates[end_idx]
+
+        # Extract window and today from numpy arrays (no pandas)
+        X_all = ret_matrix[end_idx - window : end_idx][:, avail_cols]  # (window, n_avail)
+        y = ret_matrix[end_idx - window : end_idx, target_idx]         # (window,)
 
         # Standardize for correlation-matrix PCA
         X_mean = X_all.mean(axis=0)
@@ -96,12 +111,12 @@ def rolling_pca_residual(close_df, target="V", k=3, window=252, min_stocks=4):
 
         # Today's residual: project today's full cross-section onto
         # the window's PCA basis, then apply the window's OLS coefficients
-        x_today_all = np.array([today_ret[t] for t in available])
+        x_today_all = ret_matrix[end_idx, avail_cols]
         x_today_norm = (x_today_all - X_mean) / X_std
         factors_today = x_today_norm @ Vt[:k_use].T  # (k_use,)
         design_today = np.concatenate([[1.0], factors_today])
         y_hat_today = design_today @ beta
-        epsilon = float(today_ret[target]) - float(y_hat_today)
+        epsilon = float(ret_matrix[end_idx, target_idx]) - float(y_hat_today)
 
         # Final sanity check
         if not np.isfinite(epsilon):
@@ -112,7 +127,7 @@ def rolling_pca_residual(close_df, target="V", k=3, window=252, min_stocks=4):
             "epsilon": epsilon,
             "explained_var_ratio_top_k": evr_top_k,
             "regression_r2": r2,
-            "n_stocks": len(available),
+            "n_stocks": int(avail_mask.sum()),
         })
 
     df = pd.DataFrame(results)
