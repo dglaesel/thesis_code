@@ -1051,6 +1051,7 @@ class CarryForwardEvaluator(WalkForwardEvaluator):
     def __init__(self, *args, inventory_decay_lambda: float = 0.0,
                  momentum_window: int = 0, momentum_threshold: float = 0.0,
                  vol_target: float = 0.0, vol_lookback: int = 0,
+                 var_budget: float = 0.0, var_lookback: int = 0,
                  **kwargs):
         super().__init__(*args, **kwargs)
         self._Q: dict[str, float] = {s.name: 0.0 for s in self.strategies}
@@ -1063,8 +1064,8 @@ class CarryForwardEvaluator(WalkForwardEvaluator):
         self.momentum_threshold = momentum_threshold
         self.vol_target = vol_target        # target episode-return vol (0 = off)
         self.vol_lookback = vol_lookback    # episodes for realized vol (0 = auto)
-        self.var_budget = kwargs.pop("var_budget", 0.0)  # max acceptable 95th pctile loss (0 = off)
-        self.var_lookback = kwargs.pop("var_lookback", 0) # episodes for historical VaR (0 = auto)
+        self.var_budget = var_budget        # max acceptable 95th pctile loss (0 = off)
+        self.var_lookback = var_lookback    # episodes for historical VaR (0 = auto)
         self._ep_W_history: dict[str, list[float]] = {s.name: [] for s in self.strategies}
 
     def _rollout_episode(self, episode_idx, n_episodes, ctx, carryover, *,
