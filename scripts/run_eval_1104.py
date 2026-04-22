@@ -106,6 +106,18 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--momentum-threshold", type=float, default=0.0,
                     help="Rolling Sharpe threshold below which v_bar is scaled "
                          "down (default 0.0).")
+    p.add_argument("--vol-target", type=float, default=0.0,
+                    help="Target episode-return volatility for vol-targeting "
+                         "overlay (0 = off). E.g. 5000.")
+    p.add_argument("--vol-lookback", type=int, default=0,
+                    help="Lookback window for realized vol (episodes). "
+                         "0 = use momentum_window or default 5.")
+    p.add_argument("--var-budget", type=float, default=0.0,
+                    help="Historical 95%% VaR budget in dollars (0 = off). "
+                         "Scales v_bar down when recent 5th-pctile loss exceeds budget.")
+    p.add_argument("--var-lookback", type=int, default=0,
+                    help="Lookback window for historical VaR (episodes). "
+                         "0 = auto (max of momentum_window, 10).")
     p.add_argument("--output-tag", type=str, default=None,
                     help="Tag appended to output filenames, e.g. "
                          "'decay_0.10' → carryforward_overlay_none_decay_0.10.json")
@@ -305,6 +317,16 @@ def main() -> int:
             cf_extras["momentum_threshold"] = args.momentum_threshold
             print(f"  [overlay] momentum filter N={args.momentum_window} "
                   f"threshold={args.momentum_threshold}")
+        if args.vol_target > 0:
+            cf_extras["vol_target"] = args.vol_target
+            cf_extras["vol_lookback"] = args.vol_lookback
+            print(f"  [overlay] vol target={args.vol_target}, "
+                  f"lookback={args.vol_lookback or 'auto'}")
+        if args.var_budget > 0:
+            cf_extras["var_budget"] = args.var_budget
+            cf_extras["var_lookback"] = args.var_lookback
+            print(f"  [overlay] hist VaR budget=${args.var_budget:,.0f}, "
+                  f"lookback={args.var_lookback or 'auto'}")
         # Fresh CarryForward instance (separate carry state from episodic)
         cf_ev = CarryForwardEvaluator(
             eval_cfg, dynamics, strategies, signature_bank=sig_bank,

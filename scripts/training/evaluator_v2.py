@@ -1050,16 +1050,21 @@ class CarryForwardEvaluator(WalkForwardEvaluator):
 
     def __init__(self, *args, inventory_decay_lambda: float = 0.0,
                  momentum_window: int = 0, momentum_threshold: float = 0.0,
+                 vol_target: float = 0.0, vol_lookback: int = 0,
                  **kwargs):
         super().__init__(*args, **kwargs)
         self._Q: dict[str, float] = {s.name: 0.0 for s in self.strategies}
         self._W_dollar: dict[str, float] = {s.name: 0.0 for s in self.strategies}
         self._W_spread: dict[str, float] = {s.name: 0.0 for s in self.strategies}
         self._rq2: dict[str, float] = {s.name: 0.0 for s in self.strategies}
-        # Carry-forward overlays (opt-in, both default off)
+        # Carry-forward overlays (opt-in, all default off)
         self.inventory_decay_lambda = inventory_decay_lambda
         self.momentum_window = momentum_window
         self.momentum_threshold = momentum_threshold
+        self.vol_target = vol_target        # target episode-return vol (0 = off)
+        self.vol_lookback = vol_lookback    # episodes for realized vol (0 = auto)
+        self.var_budget = kwargs.pop("var_budget", 0.0)  # max acceptable 95th pctile loss (0 = off)
+        self.var_lookback = kwargs.pop("var_lookback", 0) # episodes for historical VaR (0 = auto)
         self._ep_W_history: dict[str, list[float]] = {s.name: [] for s in self.strategies}
 
     def _rollout_episode(self, episode_idx, n_episodes, ctx, carryover, *,
@@ -1087,16 +1092,44 @@ class CarryForwardEvaluator(WalkForwardEvaluator):
             W_spread_in = self._W_spread[s.name]
             rq2_in = self._rq2[s.name]
 
-            # --- Momentum filter: scale v_bar when rolling Sharpe is negative ---
+            # --- Risk overlays: momentum filter + vol targeting ---
             vbs = 1.0
+
+            # Momentum filter: scale v_bar when rolling Sharpe is negative
             if self.momentum_window > 0 and len(self._ep_W_history[s.name]) >= self.momentum_window:
                 recent = self._ep_W_history[s.name][-self.momentum_window:]
                 arr = np.array(recent)
                 roll_sharpe = float(arr.mean() / (arr.std() + 1e-10))
                 if roll_sharpe < self.momentum_threshold:
-                    vbs = 0.5 if roll_sharpe > -0.5 else 0.1
+                    vbs *= 0.5 if roll_sharpe > -0.5 else 0.1
                 row[f"{s.name}_momentum_sharpe"] = round(roll_sharpe, 4)
-                row[f"{s.name}_v_bar_scale"] = round(vbs, 2)
+
+            # Vol targeting: scale v_bar by target_vol / realized_vol
+            if self.vol_target > 0:
+                vl = self.vol_lookback if self.vol_lookback > 0 else max(self.momentum_window, 5)
+                if len(self._ep_W_history[s.name]) >= vl:
+                    recent_vol = self._ep_W_history[s.name][-vl:]
+                    realized_vol = float(np.std(recent_vol))
+                    if realized_vol > 1e-6:
+                        vol_scale = min(2.0, self.vol_target / realized_vol)
+                        vbs *= vol_scale
+                        row[f"{s.name}_realized_vol"] = round(realized_vol, 2)
+                        row[f"{s.name}_vol_scale"] = round(vol_scale, 4)
+
+            # Historical VaR: scale down when 95th-pctile loss exceeds budget
+            if self.var_budget > 0:
+                vl_var = self.var_lookback if self.var_lookback > 0 else max(self.momentum_window, 10)
+                if len(self._ep_W_history[s.name]) >= vl_var:
+                    recent_hist = self._ep_W_history[s.name][-vl_var:]
+                    hist_var_95 = float(-np.percentile(recent_hist, 5))  # 5th pctile of returns = 95% VaR
+                    if hist_var_95 > self.var_budget and hist_var_95 > 1e-6:
+                        var_scale = self.var_budget / hist_var_95
+                        vbs *= min(1.0, var_scale)
+                        row[f"{s.name}_hist_var_95"] = round(hist_var_95, 2)
+                        row[f"{s.name}_var_scale"] = round(var_scale, 4)
+
+            vbs = max(0.05, min(2.0, vbs))  # clamp to [0.05, 2.0]
+            row[f"{s.name}_v_bar_scale"] = round(vbs, 4)
 
             ctx_s = RolloutContext(**{
                 **ctx.__dict__,
