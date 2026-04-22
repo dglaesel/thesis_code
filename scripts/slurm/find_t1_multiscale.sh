@@ -1,8 +1,6 @@
 #!/bin/bash
-# find_t1_multiscale.sh — Find and audit all T1 multi-scale signature results on HPC.
-#
-# Searches for summary.json files in runs directories, checks windows field,
-# groups by run_id, and reports which is the most recent complete set.
+# find_t1_multiscale.sh — Find ALL T1 signature results on HPC.
+# Searches broadly, reports windows field, completeness, and test_J.
 #
 # Usage:  bash scripts/slurm/find_t1_multiscale.sh
 
@@ -12,144 +10,165 @@ WS_NAME=${WS_NAME:-thesis}
 PROJECT_DIR="$(ws_find ${WS_NAME})/thesis-empirical"
 cd "${PROJECT_DIR}"
 
-SEP="════════════════════════════════════════════════════════════════════════"
+echo "================================================================"
+echo " T1 SIGNATURE RESULTS AUDIT  $(date)"
+echo "================================================================"
 
-echo "${SEP}"
-echo " T1 MULTI-SCALE SIGNATURE RESULTS AUDIT  $(date)"
-echo "${SEP}"
-
-# Search all runs directories for T1 L1 sig results (not LSTM, not T2)
+# Step 1: Find ALL summary.json files under results/phase2/runs that are
+#         T1 L1 sig (not LSTM, not T2)
 echo ""
-echo "=== Searching for all summary.json in runs directories ==="
+echo "--- Scanning results/phase2/runs for T1 L1 sig summaries ---"
 
-# Find all candidate directories
-RUNS_DIRS=$(find results/phase2/runs -maxdepth 1 -type d 2>/dev/null | sort)
-if [ -z "${RUNS_DIRS}" ]; then
-    echo "  No results/phase2/runs/ directories found"
-    exit 1
+TMPFILE=$(mktemp)
+find results/phase2/runs -name "summary.json" \
+    -path "*/level_L1/*" \
+    -not -path "*/arch_alstm/*" \
+    -not -path "*/tier_T2/*" \
+    2>/dev/null > "${TMPFILE}"
+
+TOTAL=$(wc -l < "${TMPFILE}")
+echo "  Found ${TOTAL} summary.json files"
+
+if [ "${TOTAL}" -eq 0 ]; then
+    echo "  Nothing found."
+    rm -f "${TMPFILE}"
+    exit 0
 fi
 
-for RUN_DIR in ${RUNS_DIRS}; do
-    RUN_ID=$(basename "${RUN_DIR}")
-    if [ "${RUN_ID}" = "runs" ]; then continue; fi
-
-    # Check for T1 L1 results (no tier_T2 in path)
-    T1_SUMMARIES=$(find "${RUN_DIR}/level_L1" -name "summary.json" -not -path "*/arch_alstm/*" 2>/dev/null)
-    N_T1=$(echo "${T1_SUMMARIES}" | grep -c "." 2>/dev/null || echo 0)
-
-    if [ "${N_T1}" -eq 0 ]; then continue; fi
-
-    echo ""
-    echo "────────────────────────────────────────────────────────────────────────"
-    echo " RUN_ID: ${RUN_ID}  (${N_T1} T1 L1 sig summaries)"
-    echo "────────────────────────────────────────────────────────────────────────"
-
-    # Sample one to check windows and config
-    SAMPLE=$(echo "${T1_SUMMARIES}" | head -1)
-    python3 -c "
-import json
-with open('${SAMPLE}') as f:
-    d = json.load(f)
-print(f'  windows:         {d.get(\"windows\")}')
-print(f'  n_feature_groups:{d.get(\"n_feature_groups\")}')
-print(f'  policy_input_dim:{d.get(\"policy_input_dim\")}')
-print(f'  total_epochs:    {d.get(\"total_epochs\")}')
-print(f'  split_mode:      {d.get(\"split_mode\")}')
-print(f'  hidden:          {d.get(\"hidden\")}')
-print(f'  tier:            {d.get(\"tier\", \"T1\")}')
-print(f'  level:           {d.get(\"level\")}')
-" 2>/dev/null
-
-    # Count by arch, H, N
-    python3 -c "
-import json, glob, os
+# Step 2: Use python to analyze all of them
+python3 << PYEOF
+import json, os, time, statistics
 from collections import defaultdict
 
-summaries = '''${T1_SUMMARIES}'''.strip().split('\n')
-summaries = [s for s in summaries if s]
+with open("${TMPFILE}") as f:
+    all_files = [line.strip() for line in f if line.strip()]
 
-by_combo = defaultdict(set)
-dates = []
+print(f"  Parsing {len(all_files)} files...")
 
-for s in summaries:
-    with open(s) as f:
-        d = json.load(f)
-    arch = d.get('arch', '?')
-    h = str(d.get('H', '?'))
-    n = str(d.get('N', '?'))
-    seed = d.get('seed', '?')
-    by_combo[(arch, h, n)].add(seed)
+# Group by (run_id, windows_key)
+# run_id = first path component after results/phase2/runs/
+groups = defaultdict(list)
 
-    # File modification time as proxy for run date
-    mtime = os.path.getmtime(s)
-    dates.append(mtime)
+for path in all_files:
+    parts = path.replace(os.sep, "/").split("/")
+    # results/phase2/runs/RUN_ID/level_L1/...
+    try:
+        runs_idx = parts.index("runs")
+        run_id = parts[runs_idx + 1]
+    except (ValueError, IndexError):
+        run_id = "unknown"
 
-import time
-if dates:
-    oldest = time.strftime('%Y-%m-%d %H:%M', time.localtime(min(dates)))
-    newest = time.strftime('%Y-%m-%d %H:%M', time.localtime(max(dates)))
-    print(f'  Date range:      {oldest} to {newest}')
-
-# Check completeness
-n_complete = 0
-n_missing = 0
-expected = [(a, h, n) for a in ['alin','adnn'] for h in ['0.125','0.25','0.375','0.5','0.75'] for n in ['1','2','3','4']]
-for key in expected:
-    seeds = by_combo.get(key, set())
-    if len(seeds) == 5:
-        n_complete += 1
-    else:
-        n_missing += 1
-        if len(seeds) > 0:
-            print(f'  PARTIAL: {key} has seeds {sorted(seeds)}')
-        # Don't print fully missing combos unless few
-
-print(f'  Complete combos: {n_complete}/40 (each = 5 seeds)')
-if n_missing > 0:
-    print(f'  Missing/partial: {n_missing}/40')
-
-# Show test_J for DNN N=4 (the key comparison number)
-print()
-print(f'  DNN N=4 test_J by H (5-seed mean):')
-import statistics
-for h in ['0.125', '0.25', '0.375', '0.5', '0.75']:
-    seeds = by_combo.get(('adnn', h, '4'), set())
-    if not seeds:
-        print(f'    H={h}: NOT FOUND')
-        continue
-    vals = []
-    for s in summaries:
-        with open(s) as f:
+    try:
+        with open(path) as f:
             d = json.load(f)
-        if d.get('arch') == 'adnn' and str(d.get('N')) == '4' and str(d.get('H')) == h:
-            j = d.get('test_metrics', {}).get('J')
+    except Exception:
+        continue
+
+    win = d.get("windows")
+    win_key = str(win) if win else "prefix_only"
+    groups[(run_id, win_key)].append((path, d))
+
+print(f"  Found {len(groups)} distinct (run_id, windows) groups")
+print()
+
+# Step 3: Report each group
+for (run_id, win_key), items in sorted(groups.items()):
+    print("=" * 70)
+    print(f" RUN_ID: {run_id}")
+    print(f" Windows: {win_key}")
+    print(f" Summaries: {len(items)}")
+    print("=" * 70)
+
+    # File dates
+    mtimes = [os.path.getmtime(p) for p, _ in items]
+    oldest = time.strftime("%Y-%m-%d %H:%M", time.localtime(min(mtimes)))
+    newest = time.strftime("%Y-%m-%d %H:%M", time.localtime(max(mtimes)))
+    print(f"  Created: {oldest} to {newest}")
+
+    # Sample config
+    _, sample = items[0]
+    for field in ["n_feature_groups", "policy_input_dim", "total_epochs",
+                   "hidden", "split_mode", "tier"]:
+        print(f"  {field}: {sample.get(field)}")
+
+    # Completeness check
+    by_combo = defaultdict(set)
+    by_h_n4 = defaultdict(list)
+
+    for path, d in items:
+        arch = d.get("arch", "?")
+        h = str(d.get("H", "?"))
+        n = str(d.get("N", "?"))
+        seed = d.get("seed", "?")
+        by_combo[(arch, h, n)].add(seed)
+
+        if arch == "adnn" and n == "4":
+            j = d.get("test_metrics", {}).get("J")
+            if j is None:
+                j = d.get("test_J")
             if j is not None:
-                vals.append(j)
-    if vals:
-        # Deduplicate: should be exactly 5 (one per seed)
-        m = statistics.mean(vals)
-        s = statistics.stdev(vals) if len(vals) > 1 else 0
-        print(f'    H={h}: {m:.4f} +/- {s:.4f} (n={len(vals)}, seeds={sorted(by_combo.get((\"adnn\", h, \"4\"), set()))})')
-" 2>/dev/null
-done
+                by_h_n4[h].append(j)
 
-# Also check for T2 L1 results
-echo ""
-echo "${SEP}"
-echo " T2 RESULTS (for reference)"
-echo "${SEP}"
+    expected = [(a, h, n)
+                for a in ["alin", "adnn"]
+                for h in ["0.125", "0.25", "0.375", "0.5", "0.75"]
+                for n in ["1", "2", "3", "4"]]
 
-for RUN_DIR in ${RUNS_DIRS}; do
-    RUN_ID=$(basename "${RUN_DIR}")
-    if [ "${RUN_ID}" = "runs" ]; then continue; fi
+    complete = sum(1 for k in expected if len(by_combo.get(k, set())) == 5)
+    partial = sum(1 for k in expected if 0 < len(by_combo.get(k, set())) < 5)
+    missing = sum(1 for k in expected if len(by_combo.get(k, set())) == 0)
 
-    T2_SUMMARIES=$(find "${RUN_DIR}/tier_T2/level_L1" -name "summary.json" -not -path "*/arch_alstm/*" 2>/dev/null | wc -l)
-    if [ "${T2_SUMMARIES}" -gt 0 ]; then
-        SAMPLE=$(find "${RUN_DIR}/tier_T2/level_L1" -name "summary.json" -not -path "*/arch_alstm/*" 2>/dev/null | head -1)
-        WIN=$(python3 -c "import json; d=json.load(open('${SAMPLE}')); print(d.get('windows'))" 2>/dev/null)
-        echo "  RUN_ID=${RUN_ID}: ${T2_SUMMARIES} T2 L1 sig summaries (windows=${WIN})"
-    fi
-done
+    print(f"  Completeness: {complete}/40 complete, {partial} partial, {missing} missing")
 
-echo ""
+    # DNN N=4 results
+    if by_h_n4:
+        print()
+        print("  DNN N=4 test_J:")
+        for h in ["0.125", "0.25", "0.375", "0.5", "0.75"]:
+            vals = by_h_n4.get(h, [])
+            if vals:
+                m = statistics.mean(vals)
+                s = statistics.stdev(vals) if len(vals) > 1 else 0
+                print(f"    H={h}: {m:.4f} +/- {s:.4f} (n={len(vals)})")
+            else:
+                print(f"    H={h}: -")
+    print()
+
+# Also search outside results/phase2/runs
+print("=" * 70)
+print(" ALSO CHECKING: other directories")
+print("=" * 70)
+
+other_dirs = [
+    "results/phase2/runs_ms",
+    "results/phase2/runs_multiscale",
+    "results/multiscale",
+]
+for d in other_dirs:
+    if os.path.isdir(d):
+        n = 0
+        for root, dirs, files in os.walk(d):
+            n += files.count("summary.json")
+        if n > 0:
+            print(f"  {d}: {n} summaries FOUND")
+    else:
+        print(f"  {d}: does not exist")
+
+# Check if there's a feature dir with multi-scale features
+print()
+print("  Feature dirs with windowed logsig files:")
+import glob
+for feat_run in glob.glob("results/phase2/features/*/level_L1/H_0p125/seed_0/integrator_exact"):
+    run_id = feat_run.split("/")[3]
+    has_window = any(
+        os.path.exists(os.path.join(feat_run, f))
+        for f in ["pool_logsig_N4_w5_fp32.npy", "norm_stats_w5_N4.npz",
+                   "pool_logsig_N4_w20_fp32.npy"]
+    )
+    has_prefix = os.path.exists(os.path.join(feat_run, "pool_logsig_N4_fp32.npy"))
+    print(f"    {run_id}: prefix={'yes' if has_prefix else 'no'}, windowed={'yes' if has_window else 'no'}")
+
+PYEOF
+
+rm -f "${TMPFILE}"
 echo "[find_t1_multiscale] done $(date)"
