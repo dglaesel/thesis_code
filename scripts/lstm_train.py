@@ -28,6 +28,7 @@ sys.path.insert(0, _project_root)
 
 from src.policy import LSTMPolicy
 from src.phase2_core import Phase2Params, rollout_recurrent, format_float_tag
+from scripts.training.rollout import rollout_qmax_recurrent
 
 
 def _parse_args() -> argparse.Namespace:
@@ -48,6 +49,11 @@ def _parse_args() -> argparse.Namespace:
                     help="Max trading rate. If omitted, auto-computed from H "
                          "via v_bar_from_H (matching the signature policy).")
     p.add_argument("--Q0", type=float, default=0.0)
+    p.add_argument("--q-max", type=float, default=None,
+                    help="Hard position limit |Q| <= q_max. Uses differentiable "
+                         "clamping via rollout_qmax_recurrent. Policy sees (z_k, Q_k).")
+    p.add_argument("--random-q0", action="store_true",
+                    help="Sample Q0 ~ Uniform[-q_max, q_max] each epoch (requires --q-max).")
     p.add_argument("--num-epochs", type=int, default=500)
     p.add_argument("--batch-size", type=int, default=4096)
     p.add_argument("--eval-every", type=int, default=20)
@@ -79,7 +85,8 @@ def _load_data(feature_dir: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return Z, train_idx, test_idx
 
 
-def _eval_on_indices(policy, Z_mm, indices, params, batch_size, device):
+def _eval_on_indices(policy, Z_mm, indices, params, batch_size, device,
+                     q_max=None):
     """Evaluate policy on a set of indices, return mean J."""
     total_j = 0.0
     total_w = 0.0
@@ -92,7 +99,11 @@ def _eval_on_indices(policy, Z_mm, indices, params, batch_size, device):
                 np.ascontiguousarray(Z_mm[batch_idx, :]),
                 dtype=torch.float64, device=device,
             )
-            J, aux = rollout_recurrent(Z=z_t, policy=policy, params=params)
+            if q_max is not None:
+                J, aux = rollout_qmax_recurrent(
+                    Z=z_t, policy=policy, params=params, q_max=q_max)
+            else:
+                J, aux = rollout_recurrent(Z=z_t, policy=policy, params=params)
             total_j += J.sum().item()
             total_w += aux["W_T"].sum().item()
             n += len(batch_idx)
@@ -191,9 +202,20 @@ def main():
                 np.ascontiguousarray(Z_mm[batch_idx, :]),
                 dtype=torch.float64, device=device,
             )
+            # Optional random Q0 for Q-max training
+            Q0_t = None
+            if args.q_max is not None and args.random_q0:
+                Q0_t = torch.empty(len(batch_idx), dtype=torch.float64, device=device)
+                Q0_t.uniform_(-args.q_max, args.q_max)
+
             policy.train()
             optimizer.zero_grad()
-            J, _ = rollout_recurrent(Z=z_t, policy=policy, params=params)
+            if args.q_max is not None:
+                J, _ = rollout_qmax_recurrent(
+                    Z=z_t, policy=policy, params=params,
+                    q_max=args.q_max, Q0=Q0_t)
+            else:
+                J, _ = rollout_recurrent(Z=z_t, policy=policy, params=params)
             loss = -J.mean()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(policy.parameters(), args.grad_clip)
@@ -201,7 +223,9 @@ def main():
 
             # Eval
             if ep % args.eval_every == 0 or ep == run_epochs:
-                val_j, val_w = _eval_on_indices(policy, Z_mm, val_idx, params, args.batch_size, device)
+                val_j, val_w = _eval_on_indices(
+                    policy, Z_mm, val_idx, params, args.batch_size, device,
+                    q_max=args.q_max)
                 lr_now = optimizer.param_groups[0]["lr"]
                 scheduler.step(val_j)
                 log_rows.append({
@@ -216,7 +240,9 @@ def main():
                     best_state = {k: v.cpu().clone() for k, v in policy.state_dict().items()}
 
     # Final test evaluation
-    test_j, test_w = _eval_on_indices(policy, Z_mm, test_idx, params, args.batch_size, device)
+    test_j, test_w = _eval_on_indices(
+        policy, Z_mm, test_idx, params, args.batch_size, device,
+        q_max=args.q_max)
     print(f"\n[lstm_train] test_J={test_j:.6f}, test_W={test_w:.6f}")
 
     # Save
@@ -238,6 +264,9 @@ def main():
         "eta": args.eta,
         "c": args.c,
         "v_bar": args.v_bar,
+        "q_max": args.q_max,
+        "random_q0": args.random_q0,
+        "batch_size": args.batch_size,
         "feature_dir": args.feature_dir,
         "elapsed_s": time.time() - t0,
     }
