@@ -223,9 +223,10 @@ class LSTMPolicyBank(PolicyBank):
                     }
 
             if best_entry is not None:
-                self._policies[idx] = best_entry
+                self._bank[idx] = best_entry
 
-        print(f"  [LSTMPolicyBank] loaded {len(self._policies)}/{len(grid_points)} policies")
+        self._loaded = True
+        print(f"  [LSTMPolicyBank] loaded {len(self._bank)}/{len(grid_points)} policies")
 
 
 # ---------------------------------------------------------------------------
@@ -926,7 +927,7 @@ class WalkForwardEvaluator:
 
         dim_n = LOGSIG_DIMS[self.eval_config.N]
         for s in self.strategies:
-            if isinstance(s, SignaturePolicyStrategy):
+            if isinstance(s, (SignaturePolicyStrategy, LSTMPolicyStrategy)):
                 s.grid_matrix_std = grid_matrix_std
                 s.grid_means = grid_means
                 s.grid_stds = grid_stds
