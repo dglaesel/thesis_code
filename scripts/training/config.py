@@ -288,6 +288,8 @@ class EvalConfig:
     feature_id_prefix: Optional[str] = None  # defaults to run_id_prefix
     output_dir: Optional[str] = None
     q_max: Optional[float] = None
+    # LSTM benchmark
+    lstm_runs_root: Optional[str] = None   # if set, LSTM bank loads from here
     # Carry-forward specific
     liquidation_runs_root: Optional[str] = None
     liquidation_run_id_prefix: str = "hist_bank_gp"

@@ -182,12 +182,50 @@ class LSTMPolicyBank(PolicyBank):
 
     def load_all(self, runs_root, features_root, grid_points, seeds,
                  N, hidden, windows, run_id_prefix, feature_id_prefix) -> None:
-        raise NotImplementedError(
-            "LSTMPolicyBank not yet implemented. The thesis benchmark uses an "
-            "IS-trained LSTM (single model trained on the historical IS spread "
-            "and tested OOS), not a per-grid-point bank. See lstm_is_baseline.py "
-            "(or pass --skip-lstm)."
-        )
+        """Load best-seed LSTM policy per grid point."""
+        from src.policy import LSTMPolicy
+        import json as _json
+
+        for idx, gp in enumerate(grid_points):
+            H = gp.get("H", 0.5)
+            h_tag = f"{H:.6f}".rstrip("0").rstrip(".").replace(".", "p")
+
+            best_val_j = -float("inf")
+            best_entry = None
+
+            for seed in seeds:
+                run_dir = os.path.join(
+                    runs_root, f"{run_id_prefix}{idx:03d}",
+                    "tier_T2", "level_L1", f"H_{h_tag}",
+                    f"seed_{seed}", "integrator_exact", "N_4", "arch_alstm",
+                )
+                summary_path = os.path.join(run_dir, "summary.json")
+                policy_path = os.path.join(run_dir, "policy_final.pt")
+
+                if not os.path.exists(summary_path):
+                    continue
+
+                with open(summary_path) as f:
+                    summary = _json.load(f)
+                val_j = summary.get("best_val_J", summary.get("test_J", -1e9))
+
+                if val_j > best_val_j:
+                    best_val_j = val_j
+                    policy = LSTMPolicy(input_dim=2, hidden_dim=hidden)
+                    policy.load_state_dict(
+                        torch.load(policy_path, map_location="cpu", weights_only=True)
+                    )
+                    policy.eval()
+                    policy = policy.to(dtype=torch.float64)
+                    best_entry = {
+                        "policy": policy, "summary": summary,
+                        "seed": seed, "run_dir": run_dir,
+                    }
+
+            if best_entry is not None:
+                self._policies[idx] = best_entry
+
+        print(f"  [LSTMPolicyBank] loaded {len(self._policies)}/{len(grid_points)} policies")
 
 
 # ---------------------------------------------------------------------------
@@ -705,19 +743,115 @@ class SignaturePolicyStrategy(Strategy):
 
 
 class LSTMPolicyStrategy(Strategy):
-    """LSTM strategy. Stub until the IS-trained LSTM benchmark is wired in."""
+    """LSTM policy bank with daily recalibration + nearest-grid-point selection.
+
+    Same grid-matching and frozen-beta protocol as SignaturePolicyStrategy,
+    but the LSTM receives (z_k, Q_k) at each step instead of precomputed
+    log-signature features.  The hidden state is reset at each episode start.
+    """
     name = "lstm"
 
-    def __init__(self, bank: LSTMPolicyBank):
+    def __init__(self, bank, grid_points, grid_matrix_std, grid_means,
+                 grid_stds):
         self.bank = bank
+        self.grid_points = grid_points
+        self.grid_matrix_std = grid_matrix_std
+        self.grid_means = grid_means
+        self.grid_stds = grid_stds
 
     def rollout(self, ctx, Q_init=0.0, W_init_dollar=0.0, W_init_spread=0.0,
                  running_q2_init=0.0, state=None):
-        raise NotImplementedError(
-            "LSTMPolicyStrategy rollout not implemented. The thesis benchmark "
-            "uses an IS-trained LSTM (single model trained on the historical "
-            "IS spread, tested OOS), not a per-grid-point bank. See the design "
-            "doc for the IS-LSTM baseline."
+        dyn = ctx.dynamics
+        K = dyn.K
+        dt = dyn.dt
+
+        Q, W_dollar, W_spread, running_q2 = (
+            Q_init, W_init_dollar, W_init_spread, running_q2_init,
+        )
+        trades = 0
+        current_date = None
+        policy = None
+        effective_v_bar = dyn.v_bar * ctx.v_bar_scale
+        gp_idx = -1
+        n_recals = 0
+        logger = DayLogger()
+
+        for k in range(K):
+            bar_date = ctx.dates_window[k]
+
+            logger.maybe_close_and_begin(
+                date=bar_date, step_in_episode=k, Q=Q, W_dollar=W_dollar,
+                Z=float(ctx.z_np[0, k]), p_HO=float(ctx.p_HO_ep[k]),
+                p_RB=float(ctx.p_RB_ep[k]), gp=gp_idx,
+            )
+
+            if bar_date != current_date:
+                current_date = bar_date
+                cal = find_most_recent_cal(
+                    ctx.cal_by_date, bar_date, ctx.all_dates_sorted,
+                )
+                if cal is not None:
+                    new_gp_idx, _, _ = find_closest_grid_point(
+                        cal, self.grid_matrix_std, self.grid_means,
+                        self.grid_stds,
+                    )
+                    decision_overlay = ctx.overlay.evaluate(
+                        ctx.z_np[0, :], k,
+                        global_bar_idx=ctx.bar_start_global + k,
+                    )
+                    effective_v_bar = (
+                        0.0 if not decision_overlay.trade
+                        else dyn.v_bar * decision_overlay.sizing * ctx.v_bar_scale
+                    )
+                    entry = self.bank.get(new_gp_idx)
+                    if entry is not None:
+                        policy = entry["policy"]
+                        # Reset LSTM hidden state when switching grid point
+                        if new_gp_idx != gp_idx:
+                            policy.reset(1, device="cpu")
+                        gp_idx = new_gp_idx
+                    n_recals += 1
+                    logger.note_recalibration(new_gp=gp_idx)
+
+            if policy is not None and effective_v_bar > 0:
+                z_k = float(ctx.z_np[0, k])
+                x_k = torch.tensor([[z_k, Q]], dtype=torch.float64)
+                with torch.no_grad():
+                    raw_v = policy(x_k)
+                v_k = float(torch.clamp(raw_v, -effective_v_bar,
+                                         effective_v_bar).item())
+                v_k = self._clamp_action(v_k, Q, effective_v_bar, dt, dyn.q_max)
+            else:
+                v_k = 0.0
+
+            dZ = float(ctx.z_np[0, k + 1] - ctx.z_np[0, k])
+            p_HO_t = float(ctx.p_HO_ep[k])
+            dp_HO = float(ctx.p_HO_ep[k + 1] - ctx.p_HO_ep[k])
+            dp_RB = float(ctx.p_RB_ep[k + 1] - ctx.p_RB_ep[k])
+            running_q2 += Q * Q * dt
+
+            W_dollar, W_spread, Q, pnl_d_bar, cost_d_bar = self._step_wealth_dual(
+                W_dollar, W_spread, Q, v_k, dZ, p_HO_t, dp_HO, dp_RB,
+                ctx.beta_ep, ctx.contract_size, dyn.eta, ctx.c_fraction, dt,
+            )
+            pnl_s_bar = Q * dZ
+            logger.add_bar(v_k, pnl_d_bar + cost_d_bar, cost_d_bar, pnl_s_bar)
+            if v_k != 0.0:
+                trades += 1
+
+        logger.finalize(
+            Q_end=Q, W_dollar_end=W_dollar,
+            Z_end=float(ctx.z_np[0, K]),
+            p_HO_end=float(ctx.p_HO_ep[K]),
+            p_RB_end=float(ctx.p_RB_ep[K]),
+        )
+
+        J = self._compute_J(W_spread, Q, running_q2, ctx.alpha_terminal, dyn.phi)
+        return RolloutResult(
+            W_T_dollar=W_dollar, W_T_spread=W_spread, Q_T=Q,
+            running_q2=running_q2, J=J, trades=trades,
+            extra={"n_recals": n_recals, "last_gp": gp_idx},
+            day_log=logger.records,
         )
 
 
@@ -970,6 +1104,23 @@ class WalkForwardEvaluator:
             )
             print(f"[eval-v2] SignaturePolicyBank loaded: "
                   f"{len(self.signature_bank)}/{grid_data['n_grid_points']} policies")
+
+        # Load LSTM bank if any strategy needs it
+        for s in self.strategies:
+            if isinstance(s, LSTMPolicyStrategy) and not s.bank.is_available():
+                lstm_runs = getattr(cfg, 'lstm_runs_root', None) or cfg.runs_root
+                s.bank.load_all(
+                    runs_root=lstm_runs,
+                    features_root=cfg.features_root,
+                    grid_points=grid_data["grid_points"],
+                    seeds=sorted(cfg.seeds),
+                    N=cfg.N,
+                    hidden=cfg.hidden,
+                    windows=list(cfg.windows),
+                    run_id_prefix=cfg.run_id_prefix,
+                    feature_id_prefix=cfg.feature_id_prefix or cfg.run_id_prefix,
+                )
+
         return grid_data, "none"
 
     def _compute_dollar_per_unit(self, df: pd.DataFrame) -> float:

@@ -92,8 +92,10 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--output-dir", type=str, required=True,
                     help="Top-level output directory (new JSON files written here).")
     p.add_argument("--enable-lstm", action="store_true",
-                    help="Include LSTM as a baseline. Requires a petroleum "
-                         "LSTM bank — STUB, currently raises NotImplementedError.")
+                    help="Include LSTM as a strategy. Requires a trained LSTM "
+                         "policy bank (one LSTM per grid point).")
+    p.add_argument("--lstm-runs-root", type=str, default=None,
+                    help="Runs root for LSTM policies. Defaults to --runs-root.")
     p.add_argument("--modes", type=str, default="episodic,carryforward",
                     help="Comma-separated modes to run: episodic,carryforward,both.")
     # Carry-forward overlays (opt-in, leave unset for baseline eval)
@@ -160,6 +162,7 @@ def _build_eval_config(args: argparse.Namespace, asset: AssetConfig) -> EvalConf
         run_id_prefix=args.run_id_prefix,
         feature_id_prefix=args.feature_id_prefix,
         output_dir=args.output_dir,
+        lstm_runs_root=args.lstm_runs_root,
     )
 
 
@@ -186,9 +189,13 @@ def _build_strategies(
     ]
     if args.enable_lstm:
         lstm_bank = LSTMPolicyBank()
-        # Will raise NotImplementedError at bank.load_all() time — that's
-        # the intended behavior until petroleum LSTM training exists.
-        strategies.append(LSTMPolicyStrategy(bank=lstm_bank))
+        strategies.append(LSTMPolicyStrategy(
+            bank=lstm_bank,
+            grid_points=[],
+            grid_matrix_std=None,
+            grid_means=None,
+            grid_stds=None,
+        ))
     return strategies
 
 
