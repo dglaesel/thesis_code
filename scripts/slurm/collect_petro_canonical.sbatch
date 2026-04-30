@@ -125,16 +125,30 @@ echo "================================================================"
 echo " READY TO DOWNLOAD"
 echo "================================================================"
 echo
-echo "Run this LOCALLY (on Windows in Git Bash, from thesis_claude/):"
+echo "Run LOCALLY from thesis_claude/."
 echo
+echo "----------------------------------------------------------------"
+echo " PowerShell (Windows default):"
+echo "----------------------------------------------------------------"
 cat <<EOF
-scp ma_dglaesel@uc3.scc.kit.edu:${TAR_PATH} \\
-    thesis_results/petro_canonical_${TS}.tar.gz \\
-  && mkdir -p thesis_results/15_petroleum_canonical_inputs \\
+scp ma_dglaesel@uc3.scc.kit.edu:${TAR_PATH} thesis_results\\petro_canonical_${TS}.tar.gz
+New-Item -ItemType Directory -Force thesis_results\\15_petroleum_inputs | Out-Null
+tar -xzf thesis_results\\petro_canonical_${TS}.tar.gz -C thesis_results\\15_petroleum_inputs --strip-components=1
+Remove-Item thesis_results\\petro_canonical_${TS}.tar.gz
+cd thesis_results\\15_petroleum_inputs
+md5sum -c MD5SUMS
+EOF
+echo
+echo "----------------------------------------------------------------"
+echo " Git Bash (alternative — uses && short-circuit):"
+echo "----------------------------------------------------------------"
+cat <<EOF
+scp ma_dglaesel@uc3.scc.kit.edu:${TAR_PATH} thesis_results/petro_canonical_${TS}.tar.gz \\
+  && mkdir -p thesis_results/15_petroleum_inputs \\
   && tar -xzf thesis_results/petro_canonical_${TS}.tar.gz \\
-       -C thesis_results/15_petroleum_canonical_inputs --strip-components=1 \\
+       -C thesis_results/15_petroleum_inputs --strip-components=1 \\
   && rm thesis_results/petro_canonical_${TS}.tar.gz \\
-  && cd thesis_results/15_petroleum_canonical_inputs \\
+  && cd thesis_results/15_petroleum_inputs \\
   && md5sum -c MD5SUMS
 EOF
 echo
